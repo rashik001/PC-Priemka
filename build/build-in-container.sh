@@ -66,7 +66,7 @@ EOF
   in_chroot apt-get install -y \
     zstd linux-image-generic linux-firmware casper initramfs-tools systemd-sysv udev kmod dbus \
     iproute2 ethtool pciutils pci.ids usbutils dmidecode lshw smartmontools nvme-cli hdparm \
-    fio stress-ng lm-sensors util-linux procps psmisc kbd console-setup locales \
+    fio stress-ng lm-sensors util-linux tzdata systemd-timesyncd systemd-resolved procps psmisc kbd console-setup locales \
     xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth \
     python3 python3-tk fonts-dejavu-core \
     libgl1-mesa-dri libglx-mesa0 libegl-mesa0 mesa-vulkan-drivers libvulkan1 vulkan-tools \
@@ -95,7 +95,8 @@ stage_image() {
     chmod +x "$R/opt/memtest_vulkan/memtest_vulkan"
   fi
   # live user handling: we run as root from our own service, no casper user / no getty on tty1
-  in_chroot systemctl enable priemka.service
+  in_chroot systemctl enable priemka.service systemd-networkd systemd-timesyncd
+  ln -sf /usr/share/zoneinfo/Europe/Moscow "$R/etc/localtime"; echo Europe/Moscow > "$R/etc/timezone"
   in_chroot systemctl mask getty@tty1.service apt-daily.timer apt-daily-upgrade.timer \
      motd-news.timer systemd-networkd-wait-online.service 2>/dev/null || true
   # casper монтирует FAT в iso8859-1 — кириллица (ПРИЁМКА, отчёты) ломается; монтируем с utf8

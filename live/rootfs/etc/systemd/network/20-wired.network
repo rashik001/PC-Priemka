@@ -1,0 +1,10 @@
+# Поднять проводные порты: видно, есть ли линк, и время синхронизируется, если есть интернет
+[Match]
+Type=ether
+
+[Network]
+DHCP=yes
+LinkLocalAddressing=no
+
+[DHCPv4]
+UseDomains=no
