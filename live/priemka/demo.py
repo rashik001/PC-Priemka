@@ -1,0 +1,29 @@
+"""Фиктивный ПК для разработки интерфейса на Mac (PRIEMKA_DEMO=1)."""
+
+
+def inventory():
+    return {
+        "cpu": {"model": "Intel(R) Core(TM) i5-14400F", "cores": 10, "threads": 16, "sockets": 1, "max_mhz": 4700},
+        "ram": {"total_gb": 16, "visible_gb": 15.5, "type": "DDR5", "speed": 5600, "configured_speed": 4800,
+                "vendors": ["Kingston"],
+                "modules": [
+                    {"slot": "DIMM_A2", "size_gb": 8, "type": "DDR5", "speed": 5600, "configured_speed": 4800,
+                     "vendor": "Kingston", "part": "KF556C40-8", "serial": "A1B2C3D4"},
+                    {"slot": "DIMM_B2", "size_gb": 8, "type": "DDR5", "speed": 5600, "configured_speed": 4800,
+                     "vendor": "Kingston", "part": "KF556C40-8", "serial": "A1B2C3D5"}]},
+        "gpus": [{"pci": "0000:01:00.0", "vendor_id": "10de", "device_id": "2d05", "vendor": "NVIDIA Corporation",
+                  "name": "NVIDIA GeForce RTX 5060", "driver": "nvidia", "vram_gb": 8, "integrated": False,
+                  "driver_version": "615.71.09", "serial": "", "pcie_width_max": "8", "pcie_speed_max": "32.0 GT/s PCIe"}],
+        "disks": [{"dev": "nvme0n1", "kind": "NVMe", "size_gb": 512, "model": "Samsung SSD 990 EVO 512GB",
+                   "serial": "S7DEMO123456", "firmware": "1B2QKXJ7", "transport": "nvme",
+                   "smart": {"available": True, "passed": True, "hours": 0, "temp": 38, "percentage_used": 0,
+                             "media_errors": 0, "critical_warning": 0, "written_gb": 0}}],
+        "board": {"vendor": "ASUSTeK COMPUTER INC.", "model": "PRIME B760M-A", "serial": "MB-DEMO-0001",
+                  "system_vendor": "System manufacturer", "system_model": "System Product Name",
+                  "system_serial": "PC4F2A91", "uuid": "8a1b2c3d-0000-1111-2222-333344445555",
+                  "bios": "1820", "bios_date": "09/12/2026", "chassis_serial": ""},
+        "network": [{"name": "enp4s0", "mac": "a8:5e:45:12:34:56", "link": True, "speed": 1000, "wifi": False,
+                     "driver": "r8169"}],
+        "secure_boot": True, "kernel": "demo",
+        "nvidia_driver": {"loaded": True, "version": "615.71.09", "errors": [], "needed": True},
+    }

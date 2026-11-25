@@ -1,0 +1,166 @@
+"""HTML-отчёты: по одному ПК и сводка по флешке. Самодостаточные файлы, открываются в любом браузере."""
+import html
+
+ICON = {"ok": "✅", "fail": "❌", "warn": "⚠️", "skip": "⏭", "info": "ℹ️"}
+WORD = {"ok": "норма", "fail": "не совпадает / ошибка", "warn": "замечание", "skip": "пропущено", "info": "сведения"}
+VERDICT_CLASS = {"ok": "v-ok", "warn": "v-warn", "fail": "v-fail", "progress": "v-prog"}
+
+CSS = """
+:root{--fg:#1d1d1f;--mut:#6e6e73;--line:#d9d9de;--bg:#fff;--ok:#1a7f37;--fail:#c62828;--warn:#9a6700;--soft:#f5f5f7}
+*{box-sizing:border-box}body{font:15px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:var(--fg);
+background:var(--bg);margin:0;padding:24px;max-width:1100px;margin:auto}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}.mut{color:var(--mut)}
+table{border-collapse:collapse;width:100%}td,th{padding:7px 9px;border-bottom:1px solid var(--line);
+text-align:left;vertical-align:top}th{font-weight:600;background:var(--soft);font-size:13px}
+.st{white-space:nowrap}.note{color:var(--mut);font-size:13px}.r-fail td{background:#fdecea}
+.r-warn td{background:#fff8e1}.badge{display:inline-block;padding:6px 14px;border-radius:8px;
+font-weight:700;font-size:20px;color:#fff}.v-ok{background:var(--ok)}.v-warn{background:var(--warn)}
+.v-fail{background:var(--fail)}.v-prog{background:#888}.num{font-size:44px;font-weight:800;margin-right:14px}
+.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.kv td:first-child{color:var(--mut);width:220px}
+a{color:#0a58ca}.cnt span{margin-right:18px}@media print{body{padding:0}a{color:inherit;text-decoration:none}}
+"""
+
+
+def e(s):
+    return html.escape(str(s if s is not None else ""))
+
+
+def verdict_badge(rep):
+    code = rep.get("verdict_code", "progress")
+    txt = rep.get("verdict") or "ПРОВЕРКА НЕ ЗАВЕРШЕНА"
+    return f'<span class="badge {VERDICT_CLASS.get(code, "v-prog")}">{e(txt)}</span>'
+
+
+def base_name(rep):
+    return f"{rep['number']:02d}_{rep['started'][:10]}_{rep['serial']}"
+
+
+def _page(title, body):
+    return (f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{e(title)}</title><style>{CSS}</style></head><body>{body}</body></html>')
+
+
+def pc_html(rep):
+    inv = rep.get("inventory", {})
+    b = inv.get("board", {})
+    out = [f'<div class="head"><span class="num">№{rep["number"]:02d}</span>{verdict_badge(rep)}</div>',
+           f'<h1>{e(rep.get("batch_name", ""))}</h1>',
+           f'<div class="mut">Проверка {e(rep.get("started", ""))}'
+           f'{" — " + e(rep["finished"][11:16]) if rep.get("finished") else ""}'
+           f' · серийный № {e(rep.get("serial"))}'
+           f'{" · перепроверка" if rep.get("recheck") else ""}</div>']
+    if rep.get("problems"):
+        out.append("<h2>Что не так</h2><ul>" + "".join(f"<li>{e(p)}</li>" for p in rep["problems"]) + "</ul>")
+
+    out.append("<h2>Сверка характеристик</h2><table><tr><th>Узел</th><th>Параметр</th><th>Заявлено</th>"
+               "<th>По факту</th><th></th></tr>")
+    for r in rep.get("compare", []):
+        out.append(f'<tr class="r-{r["status"]}"><td>{e(r["section"])}</td><td>{e(r["param"])}</td>'
+                   f'<td>{e(r["expected"])}</td><td>{e(r["actual"])}'
+                   f'{"<div class=note>" + e(r["note"]) + "</div>" if r.get("note") else ""}</td>'
+                   f'<td class="st">{ICON.get(r["status"], "")}</td></tr>')
+    out.append("</table>")
+
+    tests = rep.get("tests", []) + rep.get("manual", [])
+    if tests:
+        out.append("<h2>Проверка работоспособности</h2><table><tr><th>Проверка</th><th>Результат</th><th></th></tr>")
+        for t in tests:
+            det = "".join(f"<div class=note>{e(d)}</div>" for d in t.get("details", []))
+            out.append(f'<tr class="r-{t["status"]}"><td>{e(t["title"])}</td><td>{e(t["summary"])}{det}</td>'
+                       f'<td class="st">{ICON.get(t["status"], "")}</td></tr>')
+        out.append("</table>")
+    if rep.get("operator_note"):
+        out.append(f"<h2>Комментарий оператора</h2><p>{e(rep['operator_note'])}</p>")
+
+    # подробности и серийные номера
+    out.append('<h2>Серийные номера и подробности</h2><table class="kv">')
+    kv = [("Система", f"{b.get('system_vendor', '')} {b.get('system_model', '')}"),
+          ("Серийный № системы", b.get("system_serial")),
+          ("Материнская плата", f"{b.get('vendor', '')} {b.get('model', '')} · S/N {b.get('serial', '')}"),
+          ("BIOS", f"{b.get('bios', '')} от {b.get('bios_date', '')}"),
+          ("UUID", b.get("uuid")),
+          ("Процессор", inv.get("cpu", {}).get("model"))]
+    for m in inv.get("ram", {}).get("modules", []):
+        kv.append((f"Память {m['slot']}", f"{m['size_gb']:g} ГБ {m['type']}-{m['speed']} · {m['vendor']} "
+                                          f"{m['part']} · S/N {m['serial']}"))
+    for g in inv.get("gpus", []):
+        kv.append(("Видео", f"{g['name']} ({g['vendor']}) · PCI {g['vendor_id']}:{g['device_id']}"
+                            f"{' · S/N ' + g['serial'] if g.get('serial') and g['serial'] not in ('[N/A]', 'N/A') else ''}"
+                            f"{' · драйвер ' + g['driver_version'] if g.get('driver_version') else ''}"))
+    for d in inv.get("disks", []):
+        s = d.get("smart", {})
+        kv.append((f"Диск {d['dev']}", f"{d['model']} · {d['size_gb']} ГБ {d['kind']} · S/N {d['serial']} · "
+                                       f"прошивка {d.get('firmware', '')} · наработка {s.get('hours', '?')} ч"))
+    for n in inv.get("network", []):
+        kv.append((f"Сеть {n['name']}", f"MAC {n['mac']}{' · Wi-Fi' if n['wifi'] else ''}"
+                                        f"{' · линк ' + str(n['speed']) + ' Мбит/с' if n['link'] else ' · кабель не подключён'}"))
+    sb = inv.get("secure_boot")
+    kv.append(("Secure Boot", "включён" if sb else ("выключен" if sb is False else "нет данных")))
+    for k, v in kv:
+        out.append(f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>")
+    out.append("</table>")
+    out.append(f'<p class="mut">Программа приёмки ПК {e(rep.get("app_version", ""))} · партия {e(rep.get("batch_id"))}</p>')
+    return _page(f"№{rep['number']:02d} {rep.get('batch_name', '')}", "".join(out))
+
+
+def summary_html(batch, reps):
+    bid = batch.get("batch_id")
+    cur = sorted([r for r in reps if r.get("batch_id") == bid], key=lambda r: r.get("number", 0))
+    other = sorted([r for r in reps if r.get("batch_id") != bid],
+                   key=lambda r: (r.get("batch_id", ""), r.get("number", 0)))
+    cnt = {k: sum(1 for r in cur if r.get("verdict_code") == k) for k in ("ok", "warn", "fail")}
+    prog = sum(1 for r in cur if r.get("verdict_code") not in ("ok", "warn", "fail"))
+    out = [f"<h1>Приёмка: {e(batch.get('name', 'партия не задана'))}</h1>",
+           f'<div class="mut">Партия {e(bid or "—")}'
+           f'{" · ожидается ПК: " + str(batch["count"]) if batch.get("count") else ""}</div>',
+           f'<p class="cnt"><span>Проверено: <b>{len(cur)}</b></span><span>✅ годен: <b>{cnt["ok"]}</b></span>'
+           f'<span>⚠️ с замечаниями: <b>{cnt["warn"]}</b></span><span>❌ не годен: <b>{cnt["fail"]}</b></span>'
+           f'{"<span>не завершено: <b>" + str(prog) + "</b></span>" if prog else ""}</p>']
+    out.append(_table(cur))
+    if other:
+        out.append("<h2>Отчёты других партий (лежат на флешке)</h2>")
+        out.append(_table(other, show_batch=True))
+    sp = batch.get("spec")
+    if sp:
+        out.append("<h2>Спецификация партии</h2><table class='kv'>")
+        for k, v in spec_lines(sp):
+            out.append(f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>")
+        out.append("</table>")
+    return _page(f"Приёмка {batch.get('name', '')}", "".join(out))
+
+
+def _table(reps, show_batch=False):
+    if not reps:
+        return '<p class="mut">Пока ни одного ПК.</p>'
+    rows = ["<table><tr><th>№</th>" + ("<th>Партия</th>" if show_batch else "") +
+            "<th>Серийный №</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>"]
+    for r in reps:
+        probs = "; ".join(r.get("problems", [])) or "—"
+        rows.append(f'<tr class="r-{r.get("verdict_code", "")}"><td><b>{r.get("number", 0):02d}</b></td>' +
+                    (f"<td>{e(r.get('batch_name'))}</td>" if show_batch else "") +
+                    f'<td><a href="отчёты/{e(base_name(r))}.html">{e(r.get("serial"))}</a></td>'
+                    f'<td class="st">{ICON.get(r.get("verdict_code"), "…")} {e(r.get("verdict") or "не завершена")}</td>'
+                    f'<td>{e(probs)}</td><td class="st">{e(r.get("started", "")[:16])}</td></tr>')
+    rows.append("</table>")
+    return "".join(rows)
+
+
+def spec_lines(sp):
+    out = []
+    c = sp.get("cpu") or {}
+    if c.get("model"):
+        out.append(("Процессор", c["model"] + (f" ({c['cores']} ядер)" if c.get("cores") else "")))
+    r = sp.get("ram") or {}
+    if r.get("total_gb"):
+        out.append(("Память", " ".join(x for x in [f"{r['total_gb']} ГБ", r.get("type", ""),
+                                                   f"{r['speed']} МТ/с" if r.get("speed") else "",
+                                                   f"{r['modules']} планки" if r.get("modules") else "",
+                                                   r.get("vendor", "")] if x)))
+    g = sp.get("gpu") or {}
+    out.append(("Видеокарта", (g.get("model", "") + (f" {g['vram_gb']} ГБ" if g.get("vram_gb") else "")) or "встроенная"))
+    for i, d in enumerate(sp.get("disks") or [], 1):
+        out.append((f"Диск {i}", f"{d.get('kind', '')} {d['size_gb']} ГБ {d.get('model', '')}".strip()))
+    if (sp.get("board") or {}).get("model"):
+        out.append(("Плата", sp["board"]["model"]))
+    return out

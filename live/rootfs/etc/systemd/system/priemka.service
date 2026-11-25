@@ -1,0 +1,16 @@
+[Unit]
+Description=Priemka PC acceptance UI
+After=systemd-user-sessions.service systemd-udev-settle.service
+Conflicts=getty@tty1.service
+
+[Service]
+ExecStartPre=-/opt/priemka/flash-rw.sh
+ExecStart=/usr/bin/xinit /opt/priemka/session.sh -- :0 vt1 -nolisten tcp -keeptty
+Restart=always
+RestartSec=2
+Environment=LANG=ru_RU.UTF-8 HOME=/root
+StandardOutput=append:/run/priemka.log
+StandardError=append:/run/priemka.log
+
+[Install]
+WantedBy=multi-user.target

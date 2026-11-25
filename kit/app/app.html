@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Приёмка ПК</title>
+<style>
+:root{--bg:#f6f6f8;--card:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#dedee3;--acc:#0a58ca;--ok:#1a7f37;--fail:#c62828;--warn:#9a6700;--soft:#eef0f4}
+@media (prefers-color-scheme:dark){:root{--bg:#161618;--card:#202023;--fg:#f2f2f4;--mut:#a1a1a8;--line:#36363b;--acc:#5b9bff;--ok:#3fb950;--fail:#ff6b6b;--warn:#e3b341;--soft:#2a2a2e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 24px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:19px;margin:0}
+nav{display:flex;gap:4px;flex-wrap:wrap}
+nav button{background:none;border:0;padding:8px 14px;border-radius:8px;font:inherit;color:var(--mut);cursor:pointer}
+nav button.on{background:var(--soft);color:var(--fg);font-weight:600}
+#flashState{margin-left:auto;font-size:13px;color:var(--mut)}
+main{max-width:1120px;margin:0 auto;padding:22px 24px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
+h2{font-size:17px;margin:0 0 12px}h3{font-size:15px;margin:18px 0 8px}
+.mut{color:var(--mut)}.small{font-size:13px}
+button.b{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;background:var(--acc);color:#fff}
+button.b.g{background:var(--soft);color:var(--fg)}button.b.r{background:var(--fail)}
+button.b:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut);min-width:120px}
+label.f.w{flex:1;min-width:240px}
+input,select,textarea{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+input[type=number]{width:100px}
+table{border-collapse:collapse;width:100%}
+td,th{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mut);font-weight:600}
+.v-ok{color:var(--ok);font-weight:600}.v-fail{color:var(--fail);font-weight:600}.v-warn{color:var(--warn);font-weight:600}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;background:var(--soft);font-size:12px}
+.hide{display:none!important}
+.msg{padding:10px 14px;border-radius:8px;background:var(--soft);margin:10px 0}
+.msg.err{background:#fdecea;color:#8a1c1c}.msg.ok{background:#e6f4ea;color:#14532d}
+.disk{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:8px}
+.stats{display:flex;gap:22px;flex-wrap:wrap;margin:6px 0 14px}.stats b{font-size:22px;display:block}
+a{color:var(--acc);cursor:pointer}
+/* наклейки */
+#labels{display:grid;gap:0}
+.lbl{border:1px dashed #bbb;display:flex;align-items:center;gap:3mm;padding:2mm 3mm;overflow:hidden;background:#fff;color:#000}
+.lbl .n{font-size:30pt;font-weight:800;line-height:1}
+.lbl .t{font-size:7pt;line-height:1.2}
+@media print{
+  header,nav,.noprint,.card:not(.print){display:none!important}
+  body,main{background:#fff;padding:0;margin:0;max-width:none}
+  .card.print{border:0;padding:0;margin:0}
+  .lbl{border:0}
+  @page{size:A4;margin:var(--pm,8mm)}
+}
+</style>
+</head>
+<body>
+<header class="noprint">
+  <h1>Приёмка ПК</h1>
+  <nav id="tabs">
+    <button data-t="flash" class="on">Флешка и отчёты</button>
+    <button data-t="batch">Новая приёмка</button>
+    <button data-t="labels">Наклейки</button>
+    <button data-t="act">Акт приёмки</button>
+  </nav>
+  <div id="flashState">флешка не выбрана</div>
+</header>
+<main>
+
+<!-- ============ ФЛЕШКА ============ -->
+<section id="t-flash">
+  <div class="card" id="noFS">
+    <h2>Браузер не поддерживается</h2>
+    <p>Откройте этот файл в <b>Google Chrome</b> или <b>Microsoft Edge</b> — им нужен доступ к папке на флешке.</p>
+  </div>
+  <div class="card">
+    <h2>Флешка</h2>
+    <p class="mut">Вставьте флешку приёмки и выберите на ней папку <b>ПРИЁМКА</b>. Браузер спросит разрешение на изменение файлов — разрешите.</p>
+    <div class="row"><button class="b" id="pickFlash">Выбрать папку ПРИЁМКА на флешке</button>
+      <button class="b g hide" id="reload">Обновить</button></div>
+    <div id="flashMsg"></div>
+  </div>
+  <div class="card hide" id="curBatch">
+    <h2 id="cbName"></h2>
+    <div class="mut small" id="cbMeta"></div>
+    <div class="stats" id="cbStats"></div>
+    <div id="cbTable"></div>
+  </div>
+</section>
+
+<!-- ============ НОВАЯ ПРИЁМКА ============ -->
+<section id="t-batch" class="hide">
+  <div class="card">
+    <h2>Новая приёмка — что должно быть в компьютерах</h2>
+    <p class="mut small">Заполните по спецификации из контракта. Пустые поля не проверяются. Модели можно выбрать из списка или вписать свои.</p>
+    <div class="row">
+      <label class="f w">Название партии<input id="bName" placeholder="Например: Бухгалтерия, ноябрь 2026"></label>
+      <label class="f">Сколько ПК<input id="bCount" type="number" min="1" value="10"></label>
+      <label class="f">Шаблон<select id="tplSel"><option value="">— из шаблона —</option></select></label>
+    </div>
+
+    <h3>Процессор</h3>
+    <div class="row">
+      <label class="f w">Модель<input id="cpuModel" list="cpuList" placeholder="Intel Core i5-14400F"></label>
+      <label class="f">Ядер<input id="cpuCores" type="number" min="0"></label>
+      <label class="f">Потоков<input id="cpuThreads" type="number" min="0"></label>
+    </div>
+
+    <h3>Оперативная память</h3>
+    <div class="row">
+      <label class="f">Объём, ГБ<input id="ramTotal" type="number" list="ramSizes" min="0"></label>
+      <label class="f">Тип<select id="ramType"><option value="">—</option><option>DDR4</option><option>DDR5</option><option>DDR3</option></select></label>
+      <label class="f">Частота, МТ/с<input id="ramSpeed" type="number" list="ramSpeeds" min="0"></label>
+      <label class="f">Планок<input id="ramModules" type="number" min="0"></label>
+      <label class="f w">Производитель<input id="ramVendor" list="ramVendors"></label>
+    </div>
+
+    <h3>Видеокарта</h3>
+    <div class="row">
+      <label class="f w">Модель (пусто — встроенная графика)<input id="gpuModel" list="gpuList" placeholder="NVIDIA GeForce RTX 5060"></label>
+      <label class="f">Видеопамять, ГБ<input id="gpuVram" type="number" min="0"></label>
+    </div>
+
+    <h3>Накопители</h3>
+    <div id="disks"></div>
+    <button class="b g" id="addDisk">+ диск</button>
+
+    <h3>Прочее</h3>
+    <div class="row">
+      <label class="f w">Материнская плата (необязательно)<input id="board" placeholder="ASUS PRIME B760M-A"></label>
+      <label class="f"><span><input type="checkbox" id="wifi"> Wi-Fi обязателен</span></label>
+    </div>
+
+    <h3>Тесты</h3>
+    <div class="row">
+      <label class="f">Длительность<select id="testMode">
+        <option value="quick">Быстро (~2 мин)</option>
+        <option value="std" selected>Стандарт (~5 мин)</option>
+        <option value="long">Подробно (~20 мин)</option></select></label>
+      <label class="f"><span><input type="checkbox" id="tDisplay" checked> Цвета на мониторе</span></label>
+      <label class="f"><span><input type="checkbox" id="t3d" checked> 3D-анимация</span></label>
+      <label class="f"><span><input type="checkbox" id="tSound"> Звук</span></label>
+    </div>
+
+    <div class="row" style="margin-top:22px">
+      <button class="b" id="saveBatch">Записать на флешку</button>
+      <button class="b g" id="saveTpl">Сохранить как шаблон</button>
+      <button class="b g" id="delTpl">Удалить шаблон</button>
+    </div>
+    <div id="batchMsg"></div>
+  </div>
+</section>
+
+<!-- ============ НАКЛЕЙКИ ============ -->
+<section id="t-labels" class="hide">
+  <div class="card noprint">
+    <h2>Наклейки с номерами</h2>
+    <p class="mut small">Печатайте на листах самоклеящейся бумаги A4. На каждый ПК — две одинаковые наклейки: на корпус и на коробку.</p>
+    <div class="row">
+      <label class="f">С номера<input id="lFrom" type="number" min="1" value="1"></label>
+      <label class="f">По номер<input id="lTo" type="number" min="1" value="10"></label>
+      <label class="f">Копий каждого<input id="lCopies" type="number" min="1" value="2"></label>
+      <label class="f">Лист<select id="lSheet">
+        <option value="3x8">24 шт. (70×37 мм, 3×8)</option>
+        <option value="4x10">40 шт. (48,5×25,4 мм, 4×10)</option>
+        <option value="3x7">21 шт. (70×42,3 мм, 3×7)</option>
+        <option value="2x7">14 шт. (105×42,3 мм, 2×7)</option></select></label>
+      <button class="b" id="printLabels">Печать</button>
+    </div>
+  </div>
+  <div class="card print"><div id="labels"></div></div>
+</section>
+
+<!-- ============ АКТ ============ -->
+<section id="t-act" class="hide">
+  <div class="card noprint">
+    <h2>Акт приёмки</h2>
+    <p class="mut small">Собирается из отчётов на флешке. Инвентарные номера можно вписать прямо в таблицу — они сохранятся в отчётах.</p>
+    <div class="row">
+      <button class="b" id="actXlsx">Скачать Excel</button>
+      <button class="b g" id="actPrint">Печать / PDF</button>
+      <button class="b g" id="actArchive">Сохранить партию в архив</button>
+    </div>
+    <div id="actMsg"></div>
+  </div>
+  <div class="card print" id="actDoc"></div>
+</section>
+</main>
+
+<datalist id="ramSizes"><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option></datalist>
+<datalist id="ramSpeeds"><option>2666</option><option>3200</option><option>3600</option><option>4800</option><option>5200</option><option>5600</option><option>6000</option><option>6400</option></datalist>
+<datalist id="ramVendors"><option>Kingston</option><option>Samsung</option><option>Micron</option><option>Crucial</option><option>SK hynix</option><option>ADATA</option><option>Patriot</option><option>Netac</option><option>Digma</option><option>Apacer</option><option>G.Skill</option><option>Corsair</option><option>Kingspec</option></datalist>
+<datalist id="cpuList"></datalist>
+<datalist id="gpuList"></datalist>
+
+<!--VENDOR-->
+<script>
+"use strict";
+// ---------- справочник ----------
+const CPUS = `Intel Core i3-12100|4|8;Intel Core i3-12100F|4|8;Intel Core i5-12400|6|12;Intel Core i5-12400F|6|12;Intel Core i5-12500|6|12;Intel Core i5-12600K|10|16;Intel Core i7-12700|12|20;Intel Core i7-12700K|12|20;Intel Core i9-12900K|16|24;Intel Core i3-13100|4|8;Intel Core i3-13100F|4|8;Intel Core i5-13400|10|16;Intel Core i5-13400F|10|16;Intel Core i5-13500|14|20;Intel Core i5-13600K|14|20;Intel Core i7-13700|16|24;Intel Core i7-13700K|16|24;Intel Core i9-13900K|24|32;Intel Core i3-14100|4|8;Intel Core i3-14100F|4|8;Intel Core i5-14400|10|16;Intel Core i5-14400F|10|16;Intel Core i5-14500|14|20;Intel Core i5-14600K|14|20;Intel Core i7-14700|20|28;Intel Core i7-14700K|20|28;Intel Core i9-14900K|24|32;Intel Core Ultra 5 225|10|10;Intel Core Ultra 5 225F|10|10;Intel Core Ultra 5 245K|14|14;Intel Core Ultra 7 265|20|20;Intel Core Ultra 7 265K|20|20;Intel Core Ultra 9 285K|24|24;Intel Pentium Gold G7400|2|4;Intel Celeron G6900|2|2;Intel N100|4|4;AMD Ryzen 5 5500|6|12;AMD Ryzen 5 5600|6|12;AMD Ryzen 5 5600G|6|12;AMD Ryzen 5 5600X|6|12;AMD Ryzen 7 5700X|8|16;AMD Ryzen 7 5800X|8|16;AMD Ryzen 5 7500F|6|12;AMD Ryzen 5 7600|6|12;AMD Ryzen 5 7600X|6|12;AMD Ryzen 7 7700|8|16;AMD Ryzen 7 7700X|8|16;AMD Ryzen 7 7800X3D|8|16;AMD Ryzen 9 7900|12|24;AMD Ryzen 9 7950X|16|32;AMD Ryzen 5 8500G|6|12;AMD Ryzen 5 8600G|6|12;AMD Ryzen 7 8700G|8|16;AMD Ryzen 5 9600|6|12;AMD Ryzen 5 9600X|6|12;AMD Ryzen 7 9700X|8|16;AMD Ryzen 7 9800X3D|8|16;AMD Ryzen 9 9900X|12|24;AMD Ryzen 9 9950X|16|32`
+  .split(";").map(s => { const [m, c, t] = s.split("|"); return {m, c: +c, t: +t}; });
+const GPUS = `NVIDIA GeForce GT 1030|2;NVIDIA GeForce GTX 1650|4;NVIDIA GeForce RTX 3050|8;NVIDIA GeForce RTX 3060|12;NVIDIA GeForce RTX 4060|8;NVIDIA GeForce RTX 4060 Ti|8;NVIDIA GeForce RTX 4070|12;NVIDIA GeForce RTX 4070 SUPER|12;NVIDIA GeForce RTX 4070 Ti SUPER|16;NVIDIA GeForce RTX 4080 SUPER|16;NVIDIA GeForce RTX 4090|24;NVIDIA GeForce RTX 5050|8;NVIDIA GeForce RTX 5060|8;NVIDIA GeForce RTX 5060 Ti|16;NVIDIA GeForce RTX 5070|12;NVIDIA GeForce RTX 5070 Ti|16;NVIDIA GeForce RTX 5080|16;NVIDIA GeForce RTX 5090|32;NVIDIA RTX A2000|12;NVIDIA RTX A4000|16;NVIDIA RTX 2000 Ada|16;NVIDIA RTX 4000 Ada|20;AMD Radeon RX 6600|8;AMD Radeon RX 7600|8;AMD Radeon RX 7600 XT|16;AMD Radeon RX 7700 XT|12;AMD Radeon RX 7800 XT|16;AMD Radeon RX 9060 XT|16;AMD Radeon RX 9070|16;AMD Radeon RX 9070 XT|16;Intel Arc A380|6;Intel Arc A750|8;Intel Arc A770|16;Intel Arc B570|10;Intel Arc B580|12`
+  .split(";").map(s => { const [m, v] = s.split("|"); return {m, v: +v}; });
+const TESTS = {quick: {cpu_s: 30, ram_s: 60, disk_s: 8, gpu_s: 30}, std: {cpu_s: 60, ram_s: 120, disk_s: 15, gpu_s: 60},
+               long: {cpu_s: 300, ram_s: 600, disk_s: 30, gpu_s: 300}};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const st = {flash: null, batch: null, reports: []};
+const ICON = {ok: "✅", warn: "⚠️", fail: "❌"};
+
+$("cpuList").innerHTML = CPUS.map(c => `<option value="${c.m}">`).join("");
+$("gpuList").innerHTML = GPUS.map(g => `<option value="${g.m}">`).join("");
+$("cpuModel").addEventListener("change", () => {
+  const c = CPUS.find(x => x.m.toLowerCase() === $("cpuModel").value.trim().toLowerCase());
+  if (c) { $("cpuCores").value = c.c; $("cpuThreads").value = c.t; }
+});
+$("gpuModel").addEventListener("change", () => {
+  const g = GPUS.find(x => x.m.toLowerCase() === $("gpuModel").value.trim().toLowerCase());
+  if (g) $("gpuVram").value = g.v;
+});
+
+// ---------- вкладки ----------
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.t));
+function showTab(t) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  ["flash", "batch", "labels", "act"].forEach(x => $("t-" + x).classList.toggle("hide", x !== t));
+  if (t === "labels") renderLabels();
+  if (t === "act") renderAct();
+}
+function msg(el, text, kind = "") { $(el).innerHTML = text ? `<div class="msg ${kind}">${text}</div>` : ""; }
+
+// ---------- хранение дескрипторов папок между запусками (IndexedDB) ----------
+const idb = () => new Promise((ok, no) => { const r = indexedDB.open("priemka", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("h"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+async function hset(k, v) { try { const d = await idb(); d.transaction("h", "readwrite").objectStore("h").put(v, k); } catch (e) {} }
+async function hget(k) { try { const d = await idb(); return await new Promise(ok => { const r = d.transaction("h").objectStore("h").get(k); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); }); } catch (e) { return null; } }
+async function perm(h) { const o = {mode: "readwrite"}; if (await h.queryPermission(o) === "granted") return true; return (await h.requestPermission(o)) === "granted"; }
+
+// ---------- файлы ----------
+async function readJSON(dir, name) { try { const f = await (await dir.getFileHandle(name)).getFile(); return JSON.parse(await f.text()); } catch (e) { return null; } }
+async function writeFile(dir, name, data) { const h = await dir.getFileHandle(name, {create: true}); const w = await h.createWritable(); await w.write(data); await w.close(); }
+async function reportsDir(create = true) { return st.flash.getDirectoryHandle("отчёты", {create}); }
+
+async function loadFlash() {
+  if (!st.flash) return;
+  st.batch = await readJSON(st.flash, "партия.json");
+  st.reports = [];
+  try {
+    const rd = await reportsDir();
+    for await (const [name, h] of rd.entries()) {
+      if (h.kind === "file" && name.endsWith(".json")) {
+        try { const r = JSON.parse(await (await h.getFile()).text()); r._name = name; st.reports.push(r); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number);
+  $("flashState").textContent = "флешка: " + st.flash.name + (st.batch ? " · " + st.batch.name : "");
+  $("reload").classList.remove("hide");
+  renderFlash();
+}
+
+$("pickFlash").onclick = async () => {
+  try {
+    let h = await window.showDirectoryPicker({id: "priemka-flash", mode: "readwrite"});
+    if (h.name !== "ПРИЁМКА") {
+      try { h = await h.getDirectoryHandle("ПРИЁМКА"); } catch (e) {
+        return msg("flashMsg", `Выбрана папка «${esc(h.name)}». Нужна папка <b>ПРИЁМКА</b> в корне флешки приёмки.`, "err"); }
+    }
+    if (!await perm(h)) return msg("flashMsg", "Нет разрешения на запись в папку.", "err");
+    st.flash = h; await hset("flash", h); msg("flashMsg", "");
+    await loadFlash();
+  } catch (e) { if (e.name !== "AbortError") msg("flashMsg", "Ошибка: " + esc(e.message), "err"); }
+};
+$("reload").onclick = loadFlash;
+
+function verdictCell(r) {
+  const c = r.verdict_code;
+  return `<span class="v-${c}">${ICON[c] || "…"} ${esc(r.verdict || "не завершена")}</span>`;
+}
+function curReports() { return st.reports.filter(r => st.batch && r.batch_id === st.batch.batch_id); }
+
+function renderFlash() {
+  const card = $("curBatch");
+  card.classList.remove("hide");
+  if (!st.batch) { $("cbName").textContent = "На флешке нет партии"; $("cbMeta").textContent = "Создайте её во вкладке «Новая приёмка»."; }
+  else { $("cbName").textContent = st.batch.name; $("cbMeta").textContent = `Партия ${st.batch.batch_id} · создана ${st.batch.created || ""} · ожидается ПК: ${st.batch.count || "?"}`; }
+  const cur = curReports(), other = st.reports.filter(r => !cur.includes(r));
+  const n = k => cur.filter(r => r.verdict_code === k).length;
+  $("cbStats").innerHTML = st.batch ? `<div><b>${cur.length}</b>проверено</div><div><b class="v-ok">${n("ok")}</b>годен</div>
+    <div><b class="v-warn">${n("warn")}</b>с замечаниями</div><div><b class="v-fail">${n("fail")}</b>не годен</div>` : "";
+  let h = table(cur);
+  if (other.length) h += `<h3>Отчёты других партий на флешке (${other.length})</h3>` + table(other, true);
+  $("cbTable").innerHTML = h;
+  $("cbTable").querySelectorAll("a[data-f]").forEach(a => a.onclick = () => openReport(a.dataset.f));
+}
+function table(list, showBatch) {
+  if (!list.length) return `<p class="mut">Отчётов пока нет.</p>`;
+  return `<table><tr><th>№</th>${showBatch ? "<th>Партия</th>" : ""}<th>Серийный №</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>` +
+    list.map(r => `<tr><td><b>${String(r.number).padStart(2, "0")}</b></td>${showBatch ? `<td>${esc(r.batch_name)}</td>` : ""}
+      <td><a data-f="${esc(r._name.replace(/\.json$/, ".html"))}">${esc(r.serial)}</a></td><td>${verdictCell(r)}</td>
+      <td class="small">${esc((r.problems || []).join("; ") || "—")}</td><td class="small">${esc((r.started || "").slice(0, 16))}</td></tr>`).join("") + "</table>";
+}
+async function openReport(name) {
+  try { const f = await (await (await reportsDir()).getFileHandle(name)).getFile();
+    window.open(URL.createObjectURL(new Blob([await f.text()], {type: "text/html"})), "_blank");
+  } catch (e) { alert("Не удалось открыть отчёт: " + e.message); }
+}
+
+// ---------- новая приёмка ----------
+function diskRow(d = {kind: "NVMe", size_gb: 512, model: ""}) {
+  const div = document.createElement("div"); div.className = "disk";
+  div.innerHTML = `<label class="f">Тип<select class="dk"><option>NVMe</option><option>SSD</option><option>HDD</option></select></label>
+    <label class="f">Объём, ГБ<input class="ds" type="number" list="diskSizes" min="1" value="${d.size_gb}"></label>
+    <label class="f w">Модель (необязательно)<input class="dm" value="${esc(d.model || "")}"></label>
+    <button class="b g" title="убрать">✕</button>`;
+  div.querySelector(".dk").value = d.kind || "NVMe";
+  div.querySelector("button").onclick = () => div.remove();
+  $("disks").appendChild(div);
+}
+document.body.insertAdjacentHTML("beforeend", `<datalist id="diskSizes"><option>128</option><option>256</option><option>480</option><option>500</option><option>512</option><option>1000</option><option>1024</option><option>2000</option><option>4000</option></datalist>`);
+$("addDisk").onclick = () => diskRow();
+diskRow();
+
+const numOr = (id) => { const v = parseFloat($(id).value); return isFinite(v) && v > 0 ? v : undefined; };
+function formSpec() {
+  const gpuModel = $("gpuModel").value.trim();
+  return {
+    cpu: {model: $("cpuModel").value.trim(), cores: numOr("cpuCores"), threads: numOr("cpuThreads")},
+    ram: {total_gb: numOr("ramTotal"), type: $("ramType").value, speed: numOr("ramSpeed"), modules: numOr("ramModules"), vendor: $("ramVendor").value.trim()},
+    gpu: gpuModel ? {model: gpuModel, vram_gb: numOr("gpuVram")} : {none: true},
+    disks: [...$("disks").children].map(d => ({kind: d.querySelector(".dk").value, size_gb: +d.querySelector(".ds").value, model: d.querySelector(".dm").value.trim()})).filter(d => d.size_gb > 0),
+    board: {model: $("board").value.trim()}, network: true, wifi: $("wifi").checked,
+  };
+}
+function formTests() { return {...TESTS[$("testMode").value], display: $("tDisplay").checked, "3d": $("t3d").checked, sound: $("tSound").checked, mode: $("testMode").value}; }
+function fillForm(b) {
+  const s = b.spec || {}, set = (id, v) => $(id).value = v ?? "";
+  set("bName", b.name); set("bCount", b.count);
+  set("cpuModel", s.cpu?.model); set("cpuCores", s.cpu?.cores); set("cpuThreads", s.cpu?.threads);
+  set("ramTotal", s.ram?.total_gb); set("ramType", s.ram?.type); set("ramSpeed", s.ram?.speed); set("ramModules", s.ram?.modules); set("ramVendor", s.ram?.vendor);
+  set("gpuModel", s.gpu?.model); set("gpuVram", s.gpu?.vram_gb); set("board", s.board?.model); $("wifi").checked = !!s.wifi;
+  $("disks").innerHTML = ""; (s.disks?.length ? s.disks : [undefined]).forEach(d => diskRow(d));
+  const t = b.tests || {}; set("testMode", t.mode || "std");
+  $("tDisplay").checked = t.display !== false; $("t3d").checked = t["3d"] !== false; $("tSound").checked = !!t.sound;
+}
+const slug = s => s.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 30);
+
+$("saveBatch").onclick = async () => {
+  if (!st.flash) return msg("batchMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err");
+  const name = $("bName").value.trim();
+  if (!name) return msg("batchMsg", "Впишите название партии.", "err");
+  await loadFlash();
+  if (st.reports.length) {
+    const ok = confirm(`На флешке ${st.reports.length} отчёт(ов) прошлой приёмки «${st.batch?.name || "?"}».\n\n` +
+      "Сначала они будут сохранены в архив на этом компьютере (выберите папку для архива), потом удалены с флешки.\n\nПродолжить?");
+    if (!ok) return;
+    const done = await archiveBatch();
+    if (!done) return msg("batchMsg", "Архив не сохранён — флешка не изменена.", "err");
+    await clearReports();
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const batch = {batch_id: `${today}-${slug(name)}-${Math.random().toString(36).slice(2, 6)}`, name, created: today,
+                 count: +$("bCount").value || undefined, spec: formSpec(), tests: formTests()};
+  await writeFile(st.flash, "партия.json", JSON.stringify(batch, null, 1));
+  try { await st.flash.removeEntry("Приёмка.html"); } catch (e) {}
+  await loadFlash();
+  $("lFrom").value = 1; $("lTo").value = batch.count || 10;
+  msg("batchMsg", `Готово: партия «${esc(name)}» записана на флешку. Можно печатать наклейки (вкладка «Наклейки») и начинать проверку.`, "ok");
+};
+
+async function clearReports() {
+  const rd = await reportsDir();
+  const names = []; for await (const [n] of rd.entries()) names.push(n);
+  for (const n of names) await rd.removeEntry(n, {recursive: true});
+  try { await st.flash.removeEntry("Приёмка.html"); } catch (e) {}
+}
+
+// шаблоны — в браузере этого компьютера
+function tpls() { try { return JSON.parse(localStorage.getItem("priemka-tpl") || "{}"); } catch (e) { return {}; } }
+function renderTpls() { $("tplSel").innerHTML = `<option value="">— из шаблона —</option>` + Object.keys(tpls()).map(k => `<option>${esc(k)}</option>`).join(""); }
+$("saveTpl").onclick = () => { const n = prompt("Название шаблона:", $("bName").value || "Шаблон"); if (!n) return;
+  const t = tpls(); t[n] = {name: $("bName").value, count: +$("bCount").value, spec: formSpec(), tests: formTests()};
+  try { localStorage.setItem("priemka-tpl", JSON.stringify(t)); } catch (e) {} renderTpls(); msg("batchMsg", "Шаблон сохранён.", "ok"); };
+$("delTpl").onclick = () => { const k = $("tplSel").value; if (!k) return; const t = tpls(); delete t[k];
+  try { localStorage.setItem("priemka-tpl", JSON.stringify(t)); } catch (e) {} renderTpls(); };
+$("tplSel").onchange = () => { const t = tpls()[$("tplSel").value]; if (t) fillForm(t); };
+renderTpls();
+
+// ---------- наклейки ----------
+const SHEETS = {"3x8": [3, 8, 70, 37, 0], "4x10": [4, 10, 48.5, 25.4, 13.5], "3x7": [3, 7, 70, 42.3, 0], "2x7": [2, 7, 105, 42.3, 0]};
+["lFrom", "lTo", "lCopies", "lSheet"].forEach(id => $(id).addEventListener("input", renderLabels));
+function qrSvg(text, mm) {
+  const q = qrcode(0, "M"); q.addData(unescape(encodeURIComponent(text))); q.make();
+  const n = q.getModuleCount(); let p = "";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) p += `M${c} ${r}h1v1h-1z`;
+  return `<svg viewBox="-1 -1 ${n + 2} ${n + 2}" width="${mm}mm" height="${mm}mm" shape-rendering="crispEdges"><path d="${p}" fill="#000"/></svg>`;
+}
+function renderLabels() {
+  const [cols, rows, w, h, topMm] = SHEETS[$("lSheet").value];
+  const from = Math.max(1, +$("lFrom").value || 1), to = Math.max(from, +$("lTo").value || from), cp = Math.max(1, +$("lCopies").value || 1);
+  const name = st.batch?.name || "Партия", bid = st.batch?.batch_id || "";
+  const box = $("labels");
+  box.style.gridTemplateColumns = `repeat(${cols}, ${w}mm)`; box.style.gridAutoRows = `${h}mm`;
+  document.documentElement.style.setProperty("--pm", topMm ? `${topMm}mm 0` : "0");
+  const qmm = Math.min(h - 6, 24); let html = "";
+  for (let n = from; n <= to; n++) for (let k = 0; k < cp; k++) {
+    const num = String(n).padStart(2, "0");
+    html += `<div class="lbl" style="width:${w}mm;height:${h}mm">${qrSvg(`PRIEMKA|${bid}|${num}`, qmm)}
+      <div><div class="n">№${num}</div><div class="t">${esc(name)}<br>${esc((st.batch?.created || ""))}</div></div></div>`;
+  }
+  box.innerHTML = html;
+}
+$("printLabels").onclick = () => { renderLabels(); window.print(); };
+
+// ---------- акт ----------
+const inv = r => r.inventory || {};
+function actRows() {
+  return curReports().map(r => {
+    const i = inv(r), b = i.board || {};
+    return {
+      "№": String(r.number).padStart(2, "0"),
+      "Серийный № ПК": r.serial,
+      "Плата (S/N)": `${b.vendor || ""} ${b.model || ""} (${b.serial || "—"})`.trim(),
+      "Процессор": i.cpu?.model || "",
+      "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}` : "",
+      "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(g => g.name + (g.vram_gb ? ` ${g.vram_gb} ГБ` : "")).join(", ") || "встроенная",
+      "Накопители (S/N)": (i.disks || []).map(d => `${d.model} ${d.size_gb} ГБ (${d.serial})`).join("; "),
+      "MAC": (i.network || []).filter(n => !n.wifi).map(n => n.mac).join(", "),
+      "Вердикт": r.verdict || "не завершена",
+      "Замечания": (r.problems || []).join("; "),
+      "Дата проверки": (r.started || "").slice(0, 16),
+      "Инв. номер": r.inventory_number || "",
+      _r: r,
+    };
+  });
+}
+function renderAct() {
+  const d = $("actDoc");
+  if (!st.flash) { d.innerHTML = `<p class="mut">Выберите флешку на вкладке «Флешка и отчёты».</p>`; return; }
+  const rows = actRows(), cols = Object.keys(rows[0] || {}).filter(k => k !== "_r");
+  const n = k => rows.filter(r => r._r.verdict_code === k).length;
+  d.innerHTML = `<h2>АКТ приёмки компьютерной техники</h2>
+    <p>Партия: <b>${esc(st.batch?.name || "")}</b> (${esc(st.batch?.batch_id || "")})<br>
+    Проверено: ${rows.length}${st.batch?.count ? " из " + st.batch.count : ""} · годен: ${n("ok")} · с замечаниями: ${n("warn")} · не годен: ${n("fail")}</p>
+    ${rows.length ? `<table class="small"><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` + rows.map((r, i) => `<tr>${cols.map(c =>
+      c === "Инв. номер" ? `<td><input data-i="${i}" class="invno" value="${esc(r[c])}" style="width:110px"></td>` :
+      c === "Вердикт" ? `<td>${verdictCell(r._r)}</td>` : `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("") + "</table>" : `<p class="mut">Отчётов этой партии пока нет.</p>`}
+    <p style="margin-top:30px">Спецификация: ${esc(specText(st.batch?.spec))}</p>
+    <p style="margin-top:40px">Приёмку провели: _______________________ / _______________ /&nbsp;&nbsp;&nbsp;«___» __________ 20__ г.</p>`;
+  d.querySelectorAll(".invno").forEach(inp => inp.onchange = async () => {
+    const r = rows[+inp.dataset.i]._r; r.inventory_number = inp.value.trim();
+    const clean = Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
+    await writeFile(await reportsDir(), r._name, JSON.stringify(clean, null, 1));
+    msg("actMsg", `Инв. номер для №${String(r.number).padStart(2, "0")} сохранён.`, "ok");
+  });
+}
+function specText(s) {
+  if (!s) return "не задана";
+  const p = [];
+  if (s.cpu?.model) p.push(s.cpu.model);
+  if (s.ram?.total_gb) p.push(`${s.ram.total_gb} ГБ ${s.ram.type || ""} ${s.ram.speed || ""}`.trim());
+  p.push(s.gpu?.model ? s.gpu.model + (s.gpu.vram_gb ? ` ${s.gpu.vram_gb} ГБ` : "") : "встроенная графика");
+  (s.disks || []).forEach(d => p.push(`${d.kind} ${d.size_gb} ГБ`));
+  return p.join(" · ");
+}
+function actWorkbook() {
+  const rows = actRows().map(r => { const o = {...r}; delete o._r; return o; });
+  const head = [["АКТ приёмки компьютерной техники"], [`Партия: ${st.batch?.name || ""} (${st.batch?.batch_id || ""})`],
+                [`Спецификация: ${specText(st.batch?.spec)}`], []];
+  const ws = XLSX.utils.aoa_to_sheet(head);
+  XLSX.utils.sheet_add_json(ws, rows, {origin: "A5"});
+  ws["!cols"] = [5, 14, 30, 26, 18, 24, 40, 20, 22, 60, 16, 14].map(w => ({wch: w}));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Акт");
+  return wb;
+}
+function actFileName() { return `Акт приёмки ${slug(st.batch?.name || "партия")} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
+$("actXlsx").onclick = () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err"); XLSX.writeFile(actWorkbook(), actFileName()); };
+$("actPrint").onclick = () => { renderAct(); window.print(); };
+$("actArchive").onclick = async () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err");
+  const ok = await archiveBatch(); if (ok) msg("actMsg", "Партия сохранена в архив: " + esc(ok), "ok"); };
+
+// ---------- архив ----------
+async function archiveBatch() {
+  let root = await hget("archive");
+  try {
+    if (root && !(await perm(root))) root = null;
+    if (!root) { root = await window.showDirectoryPicker({id: "priemka-archive", mode: "readwrite", startIn: "documents"}); await hset("archive", root); }
+  } catch (e) { return null; }
+  const name = `${(st.batch?.created || new Date().toISOString().slice(0, 10))} ${(st.batch?.name || "без партии").replace(/[\\/:*?"<>|]/g, "-")}`;
+  const dst = await root.getDirectoryHandle(name, {create: true});
+  const dstR = await dst.getDirectoryHandle("отчёты", {create: true});
+  const rd = await reportsDir();
+  for await (const [n, h] of rd.entries()) if (h.kind === "file") await writeFile(dstR, n, await h.getFile());
+  for (const n of ["партия.json", "Приёмка.html"]) {
+    try { await writeFile(dst, n, await (await st.flash.getFileHandle(n)).getFile()); } catch (e) {}
+  }
+  if (st.reports.length && st.batch) {
+    const out = XLSX.write(actWorkbook(), {type: "array", bookType: "xlsx"});
+    await writeFile(dst, actFileName(), new Blob([out]));
+  }
+  return root.name + " / " + name;
+}
+
+// ---------- старт ----------
+if (!window.showDirectoryPicker) $("noFS").classList.remove("hide"); else $("noFS").classList.add("hide");
+(async () => { const h = await hget("flash"); if (h) { try { if (await h.queryPermission({mode: "readwrite"}) === "granted") { st.flash = h; await loadFlash(); } else {
+  $("pickFlash").textContent = "Открыть флешку снова"; $("pickFlash").onclick = async () => { if (await perm(h)) { st.flash = h; await loadFlash(); } }; } } catch (e) {} } })();
+window.__priemka = {st, loadFlash, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook};
+</script>
+</body>
+</html>

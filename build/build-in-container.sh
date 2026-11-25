@@ -1,0 +1,162 @@
+#!/bin/bash
+# Runs inside the privileged amd64 build container.
+#   rootfs  — debootstrap + packages (slow, cached in /cache)
+#   image   — inject app, squashfs, assemble USB folder + .img
+set -euo pipefail
+STAGE=${1:-all}
+CACHE=/cache
+R=$CACHE/rootfs
+OUT=/work/out
+NV=615
+MIRROR=http://archive.ubuntu.com/ubuntu
+SUITE=resolute
+
+in_chroot() { chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 "$@"; }
+
+mount_chroot() {
+  mountpoint -q "$R/proc" || mount -t proc proc "$R/proc"
+  mountpoint -q "$R/sys"  || mount -t sysfs sys "$R/sys"
+  mountpoint -q "$R/dev"  || mount --bind /dev "$R/dev"
+  mountpoint -q "$R/dev/pts" || mount --bind /dev/pts "$R/dev/pts"
+}
+umount_chroot() {
+  for m in dev/pts dev sys proc; do umount -l "$R/$m" 2>/dev/null || true; done
+}
+trap umount_chroot EXIT
+
+stage_rootfs() {
+  if [ ! -x "$R/usr/bin/apt-get" ]; then
+    rm -rf "$R"; mkdir -p "$R"
+    debootstrap --arch=amd64 --variant=minbase \
+      --components=main,restricted,universe,multiverse "$SUITE" "$R" "$MIRROR" \
+      /usr/share/debootstrap/scripts/gutsy
+  fi
+  cat > "$R/etc/apt/sources.list.d/ubuntu.sources" <<EOF
+Types: deb
+URIs: $MIRROR
+Suites: $SUITE $SUITE-updates $SUITE-security
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+  rm -f "$R/etc/apt/sources.list"
+  echo priemka > "$R/etc/hostname"
+  cp /etc/resolv.conf "$R/etc/resolv.conf"
+  # no recommends, no docs/man in the image
+  cat > "$R/etc/apt/apt.conf.d/99priemka" <<'EOF'
+APT::Install-Recommends "false";
+APT::Install-Suggests "false";
+EOF
+  cat > "$R/etc/dpkg/dpkg.cfg.d/99nodoc" <<'EOF'
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/ru/*
+EOF
+  mount_chroot
+  in_chroot apt-get update
+  in_chroot apt-get -y dist-upgrade
+  # update-initramfs внутри контейнера видит ядро Docker (uname -r), а не наше — глушим до этапа image
+  if [ ! -e "$R/usr/sbin/update-initramfs.real" ]; then
+    in_chroot dpkg-divert --local --rename --divert /usr/sbin/update-initramfs.real --add /usr/sbin/update-initramfs
+  fi
+  printf '#!/bin/sh\nexit 0\n' > "$R/usr/sbin/update-initramfs"; chmod +x "$R/usr/sbin/update-initramfs"
+  in_chroot dpkg --configure -a || true
+  in_chroot apt-get install -y \
+    zstd linux-image-generic linux-firmware casper initramfs-tools systemd-sysv udev kmod dbus \
+    iproute2 ethtool pciutils pci.ids usbutils dmidecode lshw smartmontools nvme-cli hdparm \
+    fio stress-ng lm-sensors util-linux procps psmisc kbd console-setup locales \
+    xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth \
+    python3 python3-tk fonts-dejavu-core \
+    libgl1-mesa-dri libglx-mesa0 libegl-mesa0 mesa-vulkan-drivers libvulkan1 vulkan-tools \
+    glmark2-x11 alsa-utils \
+    linux-modules-nvidia-$NV-open-generic nvidia-kernel-common-$NV nvidia-utils-$NV \
+    libnvidia-gl-$NV libnvidia-compute-$NV xserver-xorg-video-nvidia-$NV
+  in_chroot dpkg --configure -a
+  in_chroot locale-gen ru_RU.UTF-8 en_US.UTF-8
+  echo 'LANG=ru_RU.UTF-8' > "$R/etc/default/locale"
+  in_chroot apt-get clean
+  rm -rf "$R/var/lib/apt/lists/"*
+  umount_chroot
+  echo "rootfs ready: $(du -sh "$R" | cut -f1)"
+}
+
+stage_image() {
+  mount_chroot
+  # --- app ---
+  rm -rf "$R/opt/priemka"; mkdir -p "$R/opt/priemka"
+  cp -r /work/live/priemka/. "$R/opt/priemka/"
+  cp -r /work/live/rootfs/. "$R/"
+  if [ ! -x "$R/opt/memtest_vulkan/memtest_vulkan" ]; then
+    mkdir -p "$R/opt/memtest_vulkan"
+    curl -fsSL https://github.com/GpuZelenograd/memtest_vulkan/releases/download/v0.5.0/memtest_vulkan-v0.5.0_DesktopLinux_X86_64.tar.xz \
+      | tar -xJ -C "$R/opt/memtest_vulkan"
+    chmod +x "$R/opt/memtest_vulkan/memtest_vulkan"
+  fi
+  # live user handling: we run as root from our own service, no casper user / no getty on tty1
+  in_chroot systemctl enable priemka.service
+  in_chroot systemctl mask getty@tty1.service apt-daily.timer apt-daily-upgrade.timer \
+     motd-news.timer systemd-networkd-wait-online.service 2>/dev/null || true
+  # casper монтирует FAT в iso8859-1 — кириллица (ПРИЁМКА, отчёты) ломается; монтируем с utf8
+  sed -i 's|mount -t ${fstype} -o ro,noatime "${devname}" $mountpoint|mount -t ${fstype} -o ro,noatime$([ "${fstype}" = vfat ] \&\& echo ,utf8,shortname=mixed) "${devname}" $mountpoint|' \
+    "$R/usr/share/initramfs-tools/scripts/casper"
+  grep -q 'shortname=mixed' "$R/usr/share/initramfs-tools/scripts/casper" || { echo "casper patch failed"; exit 1; }
+  printf 'vfat\nnls_utf8\nnls_cp437\nnls_iso8859_1\n' > "$R/etc/initramfs-tools/modules"
+  # вернуть настоящий update-initramfs (заглушка нужна была только при установке пакетов)
+  if [ -e "$R/usr/sbin/update-initramfs.real" ]; then
+    rm -f "$R/usr/sbin/update-initramfs"
+    in_chroot dpkg-divert --local --rename --remove /usr/sbin/update-initramfs
+  fi
+  KV=$(ls "$R/boot" | sed -n 's/^vmlinuz-//p' | sort -V | tail -1)
+  rm -f "$R/boot/initrd.img-kernel" "$R"/boot/initrd.img-6.*
+  in_chroot update-initramfs -u -k "$KV"
+  # проверка: правка casper должна попасть в initrd
+  in_chroot bash -c "rm -rf /tmp/u && unmkinitramfs /boot/initrd.img-$KV /tmp/u && grep -q shortname=mixed /tmp/u/scripts/casper && rm -rf /tmp/u" \
+    || { echo "ОШИБКА: initrd без правки casper"; exit 1; }
+  umount_chroot
+
+  KVER=$(ls "$R/boot" | sed -n 's/^vmlinuz-//p' | sort -V | tail -1)
+  U=$OUT/usb
+  rm -rf "$U"; mkdir -p "$U/casper" "$U/EFI/BOOT" "$U/boot/grub" "$U/.disk" "$U/ПРИЁМКА/отчёты"
+  cp "$R/boot/vmlinuz-$KVER" "$U/casper/vmlinuz"
+  cp "$R/boot/initrd.img-$KVER" "$U/casper/initrd"
+  rm -f "$OUT/filesystem.squashfs"
+  mksquashfs "$R" "$U/casper/filesystem.squashfs" -noappend -comp zstd -Xcompression-level 15 \
+     -e boot -e var/cache/apt -e tmp -wildcards -e 'var/log/*'
+  printf '%s' "$(du -sx --block-size=1 "$R" | cut -f1)" > "$U/casper/filesystem.size"
+  echo "Priemka PC acceptance live $(date +%Y-%m-%d)" > "$U/.disk/info"
+  # загрузчики с подписью Microsoft/Canonical — из репозитория 26.04, без установки в систему
+  EB=$CACHE/efi; rm -rf "$EB"; mkdir -p "$EB/x"
+  mount_chroot
+  in_chroot bash -c 'cd /tmp && rm -f *.deb && apt-get update -qq && apt-get download shim-signed grub-efi-amd64-signed shim-signed-common 2>/dev/null; apt-get download shim-signed grub-efi-amd64-signed && rm -rf /var/lib/apt/lists/*'
+  umount_chroot
+  for d in "$R"/tmp/*.deb; do dpkg-deb -x "$d" "$EB/x"; done
+  rm -f "$R"/tmp/*.deb
+  SHIM="$EB/x/usr/lib/shim/shimx64.efi.signed.latest"
+  [ -f "$SHIM" ] || SHIM="$EB/x/usr/lib/shim/shimx64.efi.signed"
+  cp "$SHIM" "$U/EFI/BOOT/BOOTX64.EFI"
+  cp "$EB/x/usr/lib/shim/mmx64.efi" "$U/EFI/BOOT/mmx64.efi" 2>/dev/null || true
+  cp "$EB/x/usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed" "$U/EFI/BOOT/grubx64.efi"
+  cp /work/live/grub.cfg "$U/boot/grub/grub.cfg"
+  cp /work/kit/batch.example.json "$U/ПРИЁМКА/партия.json"
+  cp /work/kit/Программа\ приёмки.html "$U/ПРИЁМКА/" 2>/dev/null || true
+  cp /work/kit/README-флешка.txt "$U/ПРИЁМКА/Прочитай.txt" 2>/dev/null || true
+
+  # --- raw image for Rufus(DD)/Etcher and for QEMU tests ---
+  SZ_MB=$(( $(du -sm "$U" | cut -f1) + 300 ))
+  IMG=$OUT/priemka-usb.img
+  rm -f "$IMG"; truncate -s $((SZ_MB + 1))M "$IMG"
+  echo 'label: dos
+start=2048, type=c, bootable' | sfdisk -q "$IMG"
+  mkfs.vfat -F 32 -n PRIEMKA --offset 2048 "$IMG" $((SZ_MB * 1024)) >/dev/null
+  export MTOOLS_SKIP_CHECK=1 LANG=C.UTF-8 LC_ALL=C.UTF-8
+  ( cd "$U" && mcopy -s -i "$IMG@@1M" ./* ./.disk ::/ )
+  echo "image ready: $IMG ($(du -h "$IMG" | cut -f1)), kernel $KVER"
+}
+
+case "$STAGE" in
+  rootfs) stage_rootfs ;;
+  image)  stage_image ;;
+  all)    stage_rootfs; stage_image ;;
+esac

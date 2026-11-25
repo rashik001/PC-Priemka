@@ -1,0 +1,16 @@
+{
+  "batch_id": "2026-11-demo",
+  "name": "Пример: Бухгалтерия, ноябрь 2026",
+  "created": "2026-11-25",
+  "count": 20,
+  "spec": {
+    "cpu": {"model": "Intel Core i5-14400F", "cores": 10, "threads": 16},
+    "ram": {"total_gb": 16, "type": "DDR5", "speed": 5600, "modules": 2, "vendor": "Kingston"},
+    "gpu": {"model": "NVIDIA GeForce RTX 5060", "vram_gb": 8},
+    "disks": [{"kind": "NVMe", "size_gb": 512, "model": ""}],
+    "board": {"model": ""},
+    "network": true,
+    "wifi": false
+  },
+  "tests": {"cpu_s": 60, "ram_s": 120, "disk_s": 15, "gpu_s": 60, "display": true, "3d": true, "sound": false}
+}

@@ -1,0 +1,52 @@
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+update-initramfs: Generating /boot/initrd.img-7.0.0-44-generic
+Parallel mksquashfs: Using 6 processors
+Creating 4.0 filesystem on /work/out/usb/casper/filesystem.squashfs, block size 131072.
+[/                                                           ]     0/27994   0%[=/                                                          ]  1000/42002   2%[=|                                                          ]  1200/42002   2%[======|                                                     ]  4500/42002  10%[================================/                           ] 23300/42002  55%[====================================|                       ] 25900/42002  61%[=========================================/                  ] 29700/42002  70%Unrecognised xattr prefix system.posix_acl_access
+Unrecognised xattr prefix system.posix_acl_default
+
+[===========================================================\] 42002/42002 100%
+
+Exportable Squashfs 4.0 filesystem, zstd compressed, data block size 131072
+	compressed data, compressed metadata, compressed fragments,
+	compressed xattrs, compressed ids
+	duplicates are removed
+Filesystem size 1442606.91 Kbytes (1408.80 Mbytes)
+	54.82% of uncompressed filesystem size (2631296.34 Kbytes)
+Inode table size 294312 bytes (287.41 Kbytes)
+	24.52% of uncompressed inode table size (1200290 bytes)
+Directory table size 281253 bytes (274.66 Kbytes)
+	33.37% of uncompressed directory table size (842948 bytes)
+Number of duplicate files found 1691
+Number of inodes 32360
+Number of files 25277
+Number of fragments 2385
+Number of symbolic links 3681
+Number of device nodes 8
+Number of fifo nodes 0
+Number of socket nodes 0
+Number of directories 3394
+Number of hard-links 120
+Number of ids (unique uids + gids) 11
+Number of uids 3
+	root (0)
+	unknown (998)
+	unknown (100)
+Number of gids 10
+	root (0)
+	shadow (42)
+	unknown (998)
+	rdma (101)
+	unknown (996)
+	staff (50)
+	adm (4)
+	utmp (43)
+	unknown (999)
+	mail (8)
+Get:1 http://archive.ubuntu.com/ubuntu resolute/main amd64 grub-efi-amd64-signed amd64 1.215+2.14-2ubuntu1 [1441 kB]
+Get:2 http://archive.ubuntu.com/ubuntu resolute/main amd64 shim-signed amd64 1.59+15.8-0ubuntu2 [667 kB]
+Fetched 2109 kB in 1s (2576 kB/s)
+image ready: /work/out/priemka-usb.img (1.5G), kernel 7.0.0-44-generic
