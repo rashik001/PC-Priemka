@@ -69,7 +69,8 @@ a{color:var(--acc);cursor:pointer}
 <section id="t-flash">
   <div class="card" id="noFS">
     <h2>Браузер не поддерживается</h2>
-    <p>Откройте этот файл в <b>Google Chrome</b> или <b>Microsoft Edge</b> — им нужен доступ к папке на флешке.</p>
+    <p>Safari и Firefox не умеют работать с папками на флешке. Откройте этот файл в <b>Google Chrome</b> или <b>Microsoft Edge</b>:</p>
+    <p class="mut">Mac: правый клик по файлу → «Открыть в программе» → Google Chrome.<br>Windows: правый клик → «Открыть с помощью» → Chrome или Edge.</p>
   </div>
   <div class="card">
     <h2>Флешка</h2>
@@ -501,7 +502,7 @@ async function archiveBatch() {
 }
 
 // ---------- старт ----------
-if (!window.showDirectoryPicker) $("noFS").classList.remove("hide"); else $("noFS").classList.add("hide");
+if (!window.showDirectoryPicker) { $("noFS").classList.remove("hide"); document.querySelectorAll("section:not(#t-flash), #t-flash > .card:not(#noFS)").forEach(e => e.classList.add("hide")); } else $("noFS").classList.add("hide");
 (async () => { const h = await hget("flash"); if (h) { try { if (await h.queryPermission({mode: "readwrite"}) === "granted") { st.flash = h; await loadFlash(); } else {
   $("pickFlash").textContent = "Открыть флешку снова"; $("pickFlash").onclick = async () => { if (await perm(h)) { st.flash = h; await loadFlash(); } }; } } catch (e) {} } })();
 window.__priemka = {st, loadFlash, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook};
