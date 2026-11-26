@@ -19,5 +19,15 @@ fi
   findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /cdrom $T 2>&1
   ls -la $T 2>&1 | head -20
 } > /run/priemka-diag.txt 2>&1
+# Быстрое обновление программы без перезаписи всей системы: файлы из priemka-update/ в корне
+# флешки кладутся поверх /opt/priemka (корень системы живёт в памяти, на флешку ничего не пишется).
+for U in $T/priemka-update /cdrom/priemka-update; do
+  if [ -d "$U" ]; then
+    cp -f "$U"/*.py "$U"/*.sh /opt/priemka/ 2>/dev/null
+    chmod +x /opt/priemka/*.sh 2>/dev/null
+    echo "обновление программы с флешки ($U): $(ls "$U" | tr '\n' ' ')" >> /run/priemka-diag.txt
+    break
+  fi
+done
 [ -w /dev/ttyS0 ] && cat /run/priemka-diag.txt > /dev/ttyS0 2>/dev/null
 exit 0
