@@ -237,9 +237,15 @@ async function hget(k) { try { const d = await idb(); return await new Promise(o
 async function perm(h) { const o = {mode: "readwrite"}; if (await h.queryPermission(o) === "granted") return true; return (await h.requestPermission(o)) === "granted"; }
 
 // ---------- файлы ----------
-async function readJSON(dir, name) { try { const f = await (await dir.getFileHandle(name)).getFile(); return JSON.parse(await f.text()); } catch (e) { return null; } }
-async function writeFile(dir, name, data) { const h = await dir.getFileHandle(name, {create: true}); const w = await h.createWritable(); await w.write(data); await w.close(); }
-async function reportsDir(create = true) { return st.flash.getDirectoryHandle("отчёты", {create}); }
+// macOS отдаёт имена в NFD («Ё» = «Е» + U+0308) — ищем по NFC, иначе «ПРИЁМКА» ≠ «ПРИЁМКА»
+const nfc = s => String(s).normalize("NFC");
+async function sub(dir, name, kind, create = false) {
+  for await (const [n, h] of dir.entries()) if (h.kind === kind && nfc(n) === nfc(name)) return h;
+  return kind === "directory" ? dir.getDirectoryHandle(nfc(name), {create}) : dir.getFileHandle(nfc(name), {create});
+}
+async function readJSON(dir, name) { try { const f = await (await sub(dir, name, "file")).getFile(); return JSON.parse(await f.text()); } catch (e) { return null; } }
+async function writeFile(dir, name, data) { const h = await sub(dir, name, "file", true); const w = await h.createWritable(); await w.write(data); await w.close(); }
+async function reportsDir(create = true) { return sub(st.flash, "отчёты", "directory", create); }
 
 async function loadFlash() {
   if (!st.flash) return;
@@ -262,8 +268,8 @@ async function loadFlash() {
 $("pickFlash").onclick = async () => {
   try {
     let h = await window.showDirectoryPicker({id: "priemka-flash", mode: "readwrite"});
-    if (h.name !== "ПРИЁМКА") {
-      try { h = await h.getDirectoryHandle("ПРИЁМКА"); } catch (e) {
+    if (nfc(h.name) !== "ПРИЁМКА") {
+      try { h = await sub(h, "ПРИЁМКА", "directory"); } catch (e) {
         return msg("flashMsg", `Выбрана папка «${esc(h.name)}». Нужна папка <b>ПРИЁМКА</b> в корне флешки приёмки.`, "err"); }
     }
     if (!await perm(h)) return msg("flashMsg", "Нет разрешения на запись в папку.", "err");
@@ -301,7 +307,7 @@ function table(list, showBatch) {
       <td class="small">${esc((r.problems || []).join("; ") || "—")}</td><td class="small">${esc((r.started || "").slice(0, 16))}</td></tr>`).join("") + "</table>";
 }
 async function openReport(name) {
-  try { const f = await (await (await reportsDir()).getFileHandle(name)).getFile();
+  try { const f = await (await sub(await reportsDir(), name, "file")).getFile();
     window.open(URL.createObjectURL(new Blob([await f.text()], {type: "text/html"})), "_blank");
   } catch (e) { alert("Не удалось открыть отчёт: " + e.message); }
 }
@@ -487,12 +493,12 @@ async function archiveBatch() {
     if (!root) { root = await window.showDirectoryPicker({id: "priemka-archive", mode: "readwrite", startIn: "documents"}); await hset("archive", root); }
   } catch (e) { return null; }
   const name = `${(st.batch?.created || new Date().toISOString().slice(0, 10))} ${(st.batch?.name || "без партии").replace(/[\\/:*?"<>|]/g, "-")}`;
-  const dst = await root.getDirectoryHandle(name, {create: true});
-  const dstR = await dst.getDirectoryHandle("отчёты", {create: true});
+  const dst = await sub(root, name, "directory", true);
+  const dstR = await sub(dst, "отчёты", "directory", true);
   const rd = await reportsDir();
   for await (const [n, h] of rd.entries()) if (h.kind === "file") await writeFile(dstR, n, await h.getFile());
   for (const n of ["партия.json", "Приёмка.html"]) {
-    try { await writeFile(dst, n, await (await st.flash.getFileHandle(n)).getFile()); } catch (e) {}
+    try { await writeFile(dst, n, await (await sub(st.flash, n, "file")).getFile()); } catch (e) {}
   }
   if (st.reports.length && st.batch) {
     const out = XLSX.write(actWorkbook(), {type: "array", bookType: "xlsx"});
