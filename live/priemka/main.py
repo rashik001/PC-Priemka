@@ -482,6 +482,8 @@ class App:
 
         def go():
             fr2 = self.clear()
+            if DEMO:  # на Mac нет glmark2 — показываем вращающийся куб, чтобы было видно, как выглядит шаг
+                return self._demo_3d(lambda: after((4321, None)))
             self.label(fr2, "Запускаю 3D…", "big").pack(anchor="center", pady=200)
             self.root.update()
             self.bg(self._run_glmark, after)
@@ -496,6 +498,41 @@ class App:
                           ("» Пропустить  [S]", ["s"], C["skip"], lambda: (self.rep["manual"].append(
                               {"key": "3d", "title": "3D-графика", "status": "skip", "summary": "пропущено оператором",
                                "details": [], "data": {}}), self.manual_next()))])
+
+    def _demo_3d(self, done, seconds=10):
+        import math
+        for w in self.root.winfo_children():
+            w.destroy()
+        cv = tk.Canvas(self.root, bg="#0b1020", highlightthickness=0)
+        cv.pack(fill="both", expand=True)
+        cv.create_text(30, 30, anchor="nw", fill="#8899bb", font=self.F["small"],
+                       text="ДЕМО: на флешке здесь 40 с настоящей 3D-графики (glmark2) на весь экран.  Esc — прервать")
+        pts = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+        edges = [(a, b) for a in range(8) for b in range(a + 1, 8) if sum(p != q for p, q in zip(pts[a], pts[b])) == 1]
+        t0 = time.time()
+        state = {"stop": False}
+        self.keys = {"escape": lambda: state.update(stop=True)}
+
+        def frame():
+            t = time.time() - t0
+            if state["stop"] or t > seconds:
+                cv.destroy()
+                return done()
+            w, h = cv.winfo_width() or self.W, cv.winfo_height() or self.H
+            cv.delete("cube")
+            ax, ay = t * 1.1, t * 0.7
+            sc = min(w, h) * 0.22
+            proj = []
+            for x, y, z in pts:
+                y, z = y * math.cos(ax) - z * math.sin(ax), y * math.sin(ax) + z * math.cos(ax)
+                x, z = x * math.cos(ay) + z * math.sin(ay), -x * math.sin(ay) + z * math.cos(ay)
+                k = 3.5 / (z + 4.5)
+                proj.append((w / 2 + x * sc * k * 1.6, h / 2 + y * sc * k * 1.6))
+            for i, (a, b) in enumerate(edges):
+                hue = ["#4f8cff", "#3fb950", "#e3b341", "#ff6b6b"][i % 4]
+                cv.create_line(*proj[a], *proj[b], fill=hue, width=max(3, int(6 * self.s)), tags="cube")
+            self.root.after(16, frame)
+        frame()
 
     def _run_glmark(self):
         if DEMO:
