@@ -34,11 +34,25 @@ else
   diskutil eraseDisk FAT32 PRIEMKA MBRFormat "/dev/$D" || { echo "Не удалось стереть диск"; read -r; exit 1; }
 fi
 [ -d "$DST" ] || { echo "Флешка не смонтировалась как $DST"; read -r; exit 1; }
-echo "Копирую систему (1–3 минуты)…"
-for p in casper EFI boot .disk; do ditto --norsrc --noextattr "$SRC/$p" "$DST/$p"; done
-[ -d "$DST/ПРИЁМКА" ] || ditto --norsrc --noextattr "$SRC/ПРИЁМКА" "$DST/ПРИЁМКА"
+echo "Копирую систему, 1,6 ГБ (на медленной флешке до 10 минут, не вынимайте)…"
+# крупными блоками: ditto/cp на FAT (FSKit) в macOS пишут в разы медленнее
+copy_tree() { (cd "$SRC" && find "$1" -type d | while read -r d; do mkdir -p "$DST/$d"; done
+  find "$1" -type f ! -name '._*' | while read -r f; do echo "  $f"; dd if="$f" of="$DST/$f" bs=4m 2>/dev/null || exit 1; done); }
+for p in casper EFI boot .disk; do copy_tree "$p" || { echo "Ошибка записи"; read -r; exit 1; }; done
+[ -d "$DST/ПРИЁМКА" ] || copy_tree "ПРИЁМКА"
 cp -X "Программа приёмки.html" "$DST/ПРИЁМКА/"
 find "$DST" -name '._*' -delete 2>/dev/null
-sync; diskutil eject "/dev/$D" >/dev/null
-echo; echo "Готово! Флешку можно вынимать и загружаться с неё."
+sync
+remount() { diskutil unmountDisk "/dev/$D" >/dev/null; diskutil mountDisk "/dev/$D" >/dev/null; }
+check() { (cd "$SRC" && find casper EFI boot .disk -type f ! -name '._*' | while read -r f; do cmp -s "$f" "$DST/$f" || echo "$f"; done); }
+echo "Проверяю записанное (читаю с флешки заново)…"
+remount; BAD=$(check)
+if [ -n "$BAD" ]; then
+  echo "Перезаписываю файлы с ошибками: $BAD"
+  for f in $BAD; do (cd "$SRC" && dd if="$f" of="$DST/$f" bs=4m 2>/dev/null); done
+  sync; remount; BAD=$(check)
+fi
+[ -z "$BAD" ] || { echo "Файлы снова записались с ошибками: $BAD"; echo "Флешка, вероятно, неисправна — попробуйте другую."; read -r; exit 1; }
+diskutil eject "/dev/$D" >/dev/null
+echo; echo "Готово! Флешка проверена, её можно вынимать и загружаться с неё."
 read -r -p "Enter — выход"

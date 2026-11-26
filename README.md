@@ -39,3 +39,4 @@ colima start --vm-type vz --vz-rosetta --cpu 6 --memory 4 --disk 60
 - `update-initramfs` в chroot видит ядро Docker → при установке пакетов заглушка, initrd собирается явно под ядро образа.
 - casper монтирует FAT в iso8859-1 → патч на `utf8,shortname=mixed`, иначе «ПРИЁМКА» превращается в `???????`.
 - mtools без `LANG=C.UTF-8` портит кириллические имена в образе.
+- macOS 26 монтирует FAT через FSKit: `ditto` пишет ~0,7 МБ/с и сыплет «Invalid argument» → Mac-скрипт копирует `dd bs=4m` и сверяет `cmp`. Прямой `dd` на `/dev/rdisk` даже от root не пускает (нужен «Полный доступ к диску»).
