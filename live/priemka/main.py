@@ -47,7 +47,7 @@ def spec_short(sp):
 
 
 def monitor_geometry(root):
-    """(ширина, высота, x, y) основного монитора по xrandr; если не вышло — весь экран X."""
+    """(ширина, высота, x, y) экрана для окна по xrandr; если не вышло — весь экран X."""
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
     try:
         out = subprocess.run(["xrandr", "--listactivemonitors"], capture_output=True, text=True, timeout=5).stdout
@@ -57,8 +57,11 @@ def monitor_geometry(root):
             if mm:
                 mons.append((mm.group(1) == "*", int(mm.group(2)), int(mm.group(3)), int(mm.group(4)), int(mm.group(5))))
         if mons:
-            mons.sort(key=lambda x: (not x[0], x[3] + x[4]))  # основной, иначе тот, что в левом верхнем углу
-            _, w, h, x, y = mons[0]
+            # выходы зеркалятся (session.sh), поэтому берём самый маленький экран из тех, что в (0,0):
+            # окно целиком видно на каждом. Если зеркала нет — основной/левый верхний.
+            at0 = [x for x in mons if x[3] == 0 and x[4] == 0]
+            pick = min(at0, key=lambda x: x[1] * x[2]) if at0 else sorted(mons, key=lambda x: (not x[0], x[3] + x[4]))[0]
+            _, w, h, x, y = pick
             if w >= 640 and h >= 480:
                 return w, h, x, y
     except Exception:
