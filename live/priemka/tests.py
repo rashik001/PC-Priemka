@@ -166,7 +166,9 @@ def test_ram(cfg, progress, stop):
     ce0, ue0 = edac_counts()
     p = _spawn(["stress-ng", "--vm", str(workers), "--vm-bytes", f"{per}M", "--vm-method", "all",
                 "--vm-keep", "--verify", "--timeout", f"{sec}s", "--metrics-brief"])
-    skipped, out = _timed(p, sec, progress, stop, f"Проверка {test_mb / 1024:.1f} ГБ")
+    total = hw.ram()["total_gb"]
+    skipped, out = _timed(p, sec, progress, stop, f"Проверка {test_mb / 1024:.1f} ГБ из {total:g} "
+                                                  "(остальное занято самой системой и видеоядром)")
     if skipped:
         return _res("ram", "Оперативная память", SKIP, "пропущено оператором")
     ce, ue = edac_counts()
@@ -178,7 +180,6 @@ def test_ram(cfg, progress, stop):
     if ue > ue0 or ce > ce0:
         st = FAIL
         notes.append(f"ECC-ошибки: исправленных {ce - ce0}, неисправимых {ue - ue0}")
-    total = hw.ram()["total_gb"]
     summ = f"проверено {test_mb / 1024:.1f} ГБ из {total:g}, " + ("ошибок нет" if st == OK else "ЕСТЬ ОШИБКИ")
     return _res("ram", "Оперативная память", st, summ, notes, {"tested_mb": test_mb, "workers": workers})
 
