@@ -6,6 +6,7 @@
 """
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import hw  # noqa: E402
 import spec as specmod  # noqa: E402
 import storage  # noqa: E402
 import tests  # noqa: E402
-from util import DEMO, run  # noqa: E402
+from util import DEMO, read, run  # noqa: E402
 
 VERSION = "1.1"
 C = {"bg": "#ffffff", "fg": "#1d1d1f", "mut": "#6e6e73", "ok": "#1a7f37", "fail": "#c62828",
@@ -45,6 +46,26 @@ def spec_short(sp):
     return " · ".join(p for p in parts if p)
 
 
+def monitor_geometry(root):
+    """(ширина, высота, x, y) основного монитора по xrandr; если не вышло — весь экран X."""
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    try:
+        out = subprocess.run(["xrandr", "--listactivemonitors"], capture_output=True, text=True, timeout=5).stdout
+        mons = []
+        for ln in out.splitlines()[1:]:
+            mm = re.search(r"^\s*\d+:\s+\+?(\*?)\S+\s+(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)", ln)
+            if mm:
+                mons.append((mm.group(1) == "*", int(mm.group(2)), int(mm.group(3)), int(mm.group(4)), int(mm.group(5))))
+        if mons:
+            mons.sort(key=lambda x: (not x[0], x[3] + x[4]))  # основной, иначе тот, что в левом верхнем углу
+            _, w, h, x, y = mons[0]
+            if w >= 640 and h >= 480:
+                return w, h, x, y
+    except Exception:
+        pass
+    return sw, sh, 0, 0
+
+
 class App:
     def __init__(self):
         self.root = tk.Tk()
@@ -53,16 +74,21 @@ class App:
         if DEMO and not os.environ.get("PRIEMKA_FULL"):
             self.root.geometry("1280x800")
         else:
-            # на флешке нет оконного менеджера: занимаем весь экран сами
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            # на флешке нет оконного менеджера: занимаем экран сами — ровно основной монитор,
+            # а не весь экран X (при двух выходах он больше монитора, и видно только угол)
+            sw, sh, sx, sy = monitor_geometry(self.root)
             self.root.overrideredirect(True)
-            self.root.geometry(f"{sw}x{sh}+0+0")
+            self.root.geometry(f"{sw}x{sh}+{sx}+{sy}")
         self.root.update_idletasks()
         self.root.focus_force()
         h = max(self.root.winfo_height(), 600)
         w = max(self.root.winfo_width(), 800)
         self.W, self.H = w, h
         self.s = min(h / 1080, w / 1920) * 1.0 or 1
+        if sys.platform != "darwin":
+            # размеры шрифтов — как на эталонном экране 96 dpi; иначе драйвер NVIDIA сообщает реальный
+            # dpi монитора (140–180), и весь текст раздувается в 1,5–2 раза
+            self.root.tk.call("tk", "scaling", 96 / 72)
         fam = "DejaVu Sans"
         f = lambda px, wt="normal": (fam, max(9, int(px * self.s)), wt)
         self.F = {"huge": f(260, "bold"), "big": f(64, "bold"), "title": f(42, "bold"), "text": f(28),
@@ -260,6 +286,8 @@ class App:
             "serial": hw.short_serial(self.inv), "identity": self.ids, "started": storage.now(),
             "finished": "", "verdict": "", "verdict_code": "progress", "spec": self.batch.get("spec", {}),
             "inventory": self.inv, "compare": [], "tests": [], "manual": [], "problems": [],
+            "screen": {"window": f"{self.W}x{self.H}", "tk_scaling": float(self.root.tk.call("tk", "scaling")),
+                       "xrandr": read("/run/priemka-xrandr.txt")[:4000]},
         }
         self.rep["compare"] = specmod.compare(self.batch.get("spec", {}), self.inv)
         self.save()  # номер занят сразу — даже если выключат посреди проверки
