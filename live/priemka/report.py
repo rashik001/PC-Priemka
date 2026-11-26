@@ -104,30 +104,38 @@ def pc_html(rep):
     return _page(f"№{rep['number']:02d} {rep.get('batch_name', '')}", "".join(out))
 
 
-def summary_html(batch, reps):
-    bid = batch.get("batch_id")
-    cur = sorted([r for r in reps if r.get("batch_id") == bid], key=lambda r: r.get("number", 0))
-    other = sorted([r for r in reps if r.get("batch_id") != bid],
-                   key=lambda r: (r.get("batch_id", ""), r.get("number", 0)))
-    cnt = {k: sum(1 for r in cur if r.get("verdict_code") == k) for k in ("ok", "warn", "fail")}
-    prog = sum(1 for r in cur if r.get("verdict_code") not in ("ok", "warn", "fail"))
-    out = [f"<h1>Приёмка: {e(batch.get('name', 'партия не задана'))}</h1>",
-           f'<div class="mut">Партия {e(bid or "—")}'
-           f'{" · ожидается ПК: " + str(batch["count"]) if batch.get("count") else ""}</div>',
-           f'<p class="cnt"><span>Проверено: <b>{len(cur)}</b></span><span>✅ годен: <b>{cnt["ok"]}</b></span>'
-           f'<span>⚠️ с замечаниями: <b>{cnt["warn"]}</b></span><span>❌ не годен: <b>{cnt["fail"]}</b></span>'
-           f'{"<span>не завершено: <b>" + str(prog) + "</b></span>" if prog else ""}</p>']
-    out.append(_table(cur))
+def _stats(reps):
+    cnt = {k: sum(1 for r in reps if r.get("verdict_code") == k) for k in ("ok", "warn", "fail")}
+    prog = sum(1 for r in reps if r.get("verdict_code") not in ("ok", "warn", "fail"))
+    return (f'<p class="cnt"><span>Проверено: <b>{len(reps)}</b></span><span>✅ годен: <b>{cnt["ok"]}</b></span>'
+            f'<span>⚠️ с замечаниями: <b>{cnt["warn"]}</b></span><span>❌ не годен: <b>{cnt["fail"]}</b></span>'
+            f'{"<span>не завершено: <b>" + str(prog) + "</b></span>" if prog else ""}</p>')
+
+
+def summary_html(acc, reps):
+    batches = (acc or {}).get("batches", [])
+    ids = {b["batch_id"] for b in batches}
+    by_num = lambda r: r.get("number", 0)
+    mine = sorted([r for r in reps if r.get("batch_id") in ids], key=by_num)
+    other = sorted([r for r in reps if r.get("batch_id") not in ids], key=lambda r: (r.get("batch_id", ""), by_num(r)))
+    cr = acc.get("created", "")
+    title = acc.get("name") or ("Приёмка от " + ".".join(reversed(cr.split("-"))) if cr else "Приёмка: партия не задана")
+    out = [f"<h1>{e(title)}</h1>",
+           f'<div class="mut">Партий: {len(batches)}'
+           f'{" · ожидается ПК: " + str(sum(b.get("count") or 0 for b in batches)) if any(b.get("count") for b in batches) else ""}</div>']
+    if len(batches) > 1:
+        out.append(_stats(mine))
+    for b in batches:
+        cur = [r for r in mine if r.get("batch_id") == b["batch_id"]]
+        out.append(f"<h2>{e(b.get('name', ''))}</h2>" if len(batches) > 1 else "")
+        out.append(f'<div class="mut">{e(" · ".join(v for _, v in spec_lines(b.get("spec") or {})))}'
+                   f'{" · ожидается ПК: " + str(b["count"]) if b.get("count") else ""}</div>')
+        out.append(_stats(cur))
+        out.append(_table(cur))
     if other:
-        out.append("<h2>Отчёты других партий (лежат на флешке)</h2>")
+        out.append("<h2>Отчёты без партии этой приёмки (лежат на флешке)</h2>")
         out.append(_table(other, show_batch=True))
-    sp = batch.get("spec")
-    if sp:
-        out.append("<h2>Спецификация партии</h2><table class='kv'>")
-        for k, v in spec_lines(sp):
-            out.append(f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>")
-        out.append("</table>")
-    return _page(f"Приёмка {batch.get('name', '')}", "".join(out))
+    return _page(title, "".join(out))
 
 
 def _table(reps, show_batch=False):

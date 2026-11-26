@@ -22,7 +22,7 @@ import storage  # noqa: E402
 import tests  # noqa: E402
 from util import DEMO, run  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 C = {"bg": "#ffffff", "fg": "#1d1d1f", "mut": "#6e6e73", "ok": "#1a7f37", "fail": "#c62828",
      "warn": "#9a6700", "skip": "#8e8e93", "info": "#0a58ca", "soft": "#f2f2f5", "bar": "#0a58ca"}
 ICON = {"ok": "✔", "fail": "✘", "warn": "!", "skip": "»", "info": "i", "run": "…", "wait": "·"}
@@ -31,6 +31,18 @@ BAD_REASONS = {
     "3d": ["Артефакты, мусор на экране", "Рывки, зависания", "Чёрный экран / вылет", "Другое"],
     "sound": ["Звука нет", "Хрип, искажения", "Только один канал", "Другое"],
 }
+
+
+NOSPEC = {"batch_id": "без-спецификации", "name": "Без спецификации", "spec": {}, "tests": {}}
+
+
+def spec_short(sp):
+    g = sp.get("gpu") or {}
+    parts = [(sp.get("cpu") or {}).get("model", ""),
+             f"{(sp.get('ram') or {}).get('total_gb')} ГБ" if (sp.get("ram") or {}).get("total_gb") else "",
+             g.get("model", "") if g.get("model") else "встроенная графика",
+             " + ".join(f"{d.get('kind', '')} {d.get('size_gb')}" for d in sp.get("disks") or [])]
+    return " · ".join(p for p in parts if p)
 
 
 class App:
@@ -62,6 +74,8 @@ class App:
         self.rep = None
         self.flash = None
         self.batch = {}
+        self.acc = None
+        self.batches = []
 
     # ------------------------------------------------------------ каркас
     def _pump(self):
@@ -90,7 +104,7 @@ class App:
     def _on_key(self, ev):
         k = (ev.keysym or "").lower()
         alias = {"kp_enter": "return", "space": "space", "escape": "escape", "kp_1": "1", "kp_2": "2",
-                 "kp_3": "3", "kp_4": "4", "kp_5": "5", "cyrillic_ery": "s", "cyrillic_ze": "p",
+                 "kp_3": "3", "kp_4": "4", "kp_5": "5", "kp_6": "6", "kp_7": "7", "kp_8": "8", "kp_9": "9", "cyrillic_ery": "s", "cyrillic_ze": "p",
                  "cyrillic_ka": "r", "cyrillic_ve": "d", "cyrillic_es": "c"}
         k = alias.get(k, k)
         fn = self.keys.get(k)
@@ -152,45 +166,96 @@ class App:
             return self.fatal("Не удалось собрать характеристики. Сфотографируйте экран и сообщите разработчику.")
         self.inv = inv
         self.flash = storage.flash_root()
-        b = storage.load_batch(self.flash) if self.flash else None
+        acc = storage.load_batch(self.flash) if self.flash else None
         self.batch_warning = None
         if not self.flash:
             self.batch_warning = "Папка ПРИЁМКА на флешке не найдена — отчёт НЕ будет сохранён."
-        elif b is None:
-            self.batch_warning = "Файл партия.json не найден — сверка со спецификацией не выполняется."
-        elif b.get("error"):
-            self.batch_warning = b["error"] + " — сверка не выполняется."
-            b = None
-        self.batch = b or {"batch_id": "без-спецификации", "name": "Без спецификации", "spec": {}, "tests": {}}
+        elif acc is None or (not acc.get("error") and not acc.get("batches")):
+            self.batch_warning = "Партия на флешке не задана — сверка со спецификацией не выполняется."
+            acc = None
+        elif acc.get("error"):
+            self.batch_warning = acc["error"] + " — сверка не выполняется."
+            acc = None
+        self.acc = acc
+        self.batches = acc["batches"] if acc else []
+        self.batch = NOSPEC
         self.ids = hw.identity(inv)
         prev = storage.find_previous(self.flash, self.ids) if self.flash else None
         if prev:
             self.show_previous(prev)
         else:
-            self.new_number()
+            self.pick_batch()
 
     def show_previous(self, prev):
         fr = self.clear()
         self.label(fr, "Этот компьютер уже проверялся", "title").pack(anchor="w")
-        same = prev.get("batch_id") == self.batch.get("batch_id")
+        pb = next((b for b in self.batches if b["batch_id"] == prev.get("batch_id")), None)
         tk.Frame(fr, bg=C["bg"], height=int(30 * self.s)).pack()
         self.label(fr, f"№{prev['number']:02d}", "huge", C["info"]).pack(anchor="w")
         self.label(fr, f"Партия: {prev.get('batch_name', '')}\nДата: {prev.get('started', '')[:16]}\n"
                        f"Результат: {prev.get('verdict') or 'проверка не была завершена'}", "text").pack(anchor="w")
         for p in prev.get("problems", [])[:5]:
             self.label(fr, "• " + p, "small", C["fail"]).pack(anchor="w")
-        if not same:
-            self.label(fr, "Проверялся в другой партии — при перепроверке получит новый номер в текущей.",
+        if not pb:
+            self.label(fr, "Проверялся в другой приёмке — при перепроверке получит новый номер.",
                        "small", C["mut"]).pack(anchor="w", pady=10)
-        self.buttons(fr, [
-            ("Перепроверить  [Enter]", ["return"], C["info"], lambda: self.new_number(prev if same else None)),
-            ("Выключить  [P]", ["p"], C["skip"], self.poweroff),
-        ])
+
+        def again():
+            if pb:
+                self.batch = pb
+                self.new_number(prev)
+            else:
+                self.pick_batch()
+        items = [("Перепроверить  [Enter]", ["return"], C["info"], again)]
+        if pb and len(self.batches) > 1:
+            items.append(("Другая партия  [D]", ["d"], C["skip"], lambda: self.pick_batch(keep=prev)))
+        items.append(("Выключить  [P]", ["p"], C["skip"], self.poweroff))
+        self.buttons(fr, items)
+
+    def pick_batch(self, keep=None):
+        """Несколько партий: сверяем железо с каждой и предлагаем самую похожую."""
+        if len(self.batches) <= 1:
+            self.batch = self.batches[0] if self.batches else NOSPEC
+            return self.new_number(keep)
+        scored = []
+        for b in self.batches:
+            rows = specmod.compare(b.get("spec", {}), self.inv)
+            ok = sum(r["status"] == "ok" for r in rows)
+            bad = sum(r["status"] == "fail" for r in rows)
+            scored.append((bad, -ok, b, ok, ok + bad + sum(r["status"] == "warn" for r in rows)))
+        best = min(scored, key=lambda x: (x[0], x[1]))[2]
+        fr = self.clear()
+        self.header(fr, "Из какой партии этот компьютер?",
+                    "Я сверил железо со всеми партиями приёмки. Enter — согласиться, или нажмите номер партии.")
+        box = tk.Frame(fr, bg=C["bg"])
+        box.pack(fill="both", expand=True, pady=(int(24 * self.s), 0))
+        for i, b in enumerate(self.batches[:9], 1):
+            bad, _, _, ok, total = next(x for x in scored if x[2] is b)
+            is_best = b is best
+            row = tk.Frame(box, bg=C["info"] if is_best else C["bg"], cursor="hand2")
+            row.pack(fill="x", pady=int(6 * self.s))
+            fg = "#fff" if is_best else C["fg"]
+            mark = "  ← подходит" if is_best else ""
+            self.label(row, f"[{i}]  {b.get('name', '')}{mark}", "text", fg).pack(anchor="w", padx=14, pady=(8, 0))
+            info = (f"совпало {ok} из {total}" + (f", не совпало {bad}" if bad else "")) if total else "спецификация пустая"
+            self.label(row, f"{info}   ·   {spec_short(b.get('spec') or {})}", "small",
+                       "#fff" if is_best else (C["fail"] if bad else C["mut"])).pack(anchor="w", padx=14, pady=(0, 8))
+            pick = lambda _e=None, bb=b: self._use_batch(bb, keep)
+            for w in [row] + row.winfo_children():
+                w.bind("<Button-1>", pick)
+            self.keys[str(i)] = pick
+        self.buttons(fr, [(f"Партия «{best.get('name', '')}»  [Enter]", ["return", "space"], C["info"],
+                           lambda: self._use_batch(best, keep))])
+
+    def _use_batch(self, b, keep=None):
+        self.batch = b
+        self.new_number(keep)
 
     def new_number(self, prev=None):
-        n = prev["number"] if prev else (storage.next_number(self.flash, self.batch["batch_id"]) if self.flash else 0)
+        n = prev["number"] if prev else (storage.next_number(self.flash, self.acc) if self.flash else 0)
         self.rep = {
-            "app_version": VERSION, "batch_id": self.batch["batch_id"], "batch_name": self.batch.get("name", ""),
+            "app_version": VERSION, "acceptance_id": (self.acc or {}).get("acceptance_id", ""),
+            "batch_id": self.batch["batch_id"], "batch_name": self.batch.get("name", ""),
             "number": n, "uid": (prev or {}).get("uid") or uuid.uuid4().hex[:12], "recheck": bool(prev),
             "serial": hw.short_serial(self.inv), "identity": self.ids, "started": storage.now(),
             "finished": "", "verdict": "", "verdict_code": "progress", "spec": self.batch.get("spec", {}),

@@ -35,6 +35,7 @@ th{font-size:12px;color:var(--mut);font-weight:600}
 .hide{display:none!important}
 .msg{padding:10px 14px;border-radius:8px;background:var(--soft);margin:10px 0}
 .msg.err{background:#fdecea;color:#8a1c1c}.msg.ok{background:#e6f4ea;color:#14532d}
+.bl{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}.bl .grow{flex:1;min-width:0}
 .disk{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:8px}
 .stats{display:flex;gap:22px;flex-wrap:wrap;margin:6px 0 14px}.stats b{font-size:22px;display:block}
 a{color:var(--acc);cursor:pointer}
@@ -57,7 +58,7 @@ a{color:var(--acc);cursor:pointer}
   <h1>Приёмка ПК</h1>
   <nav id="tabs">
     <button data-t="flash" class="on">Флешка и отчёты</button>
-    <button data-t="batch">Новая приёмка</button>
+    <button data-t="batch">Партии</button>
     <button data-t="labels">Наклейки</button>
     <button data-t="act">Акт приёмки</button>
   </nav>
@@ -90,7 +91,17 @@ a{color:var(--acc);cursor:pointer}
 <!-- ============ НОВАЯ ПРИЁМКА ============ -->
 <section id="t-batch" class="hide">
   <div class="card">
-    <h2>Новая приёмка — что должно быть в компьютерах</h2>
+    <h2 id="accTitle">Партии приёмки</h2>
+    <p class="mut small">В одной приёмке может быть несколько партий с разной комплектацией. Номера ПК сквозные на всю приёмку, а флешка сама определит, к какой партии относится компьютер.</p>
+    <div id="batchList"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="b" id="addBatch">+ Добавить партию</button>
+      <button class="b g" id="newAcc">Начать новую приёмку…</button>
+    </div>
+    <div id="listMsg"></div>
+  </div>
+  <div class="card hide" id="batchForm">
+    <h2 id="formTitle">Новая партия — что должно быть в компьютерах</h2>
     <p class="mut small">Заполните по спецификации из контракта. Пустые поля не проверяются. Модели можно выбрать из списка или вписать свои.</p>
     <div class="row">
       <label class="f w">Название партии<input id="bName" placeholder="Например: Бухгалтерия, ноябрь 2026"></label>
@@ -143,6 +154,7 @@ a{color:var(--acc);cursor:pointer}
 
     <div class="row" style="margin-top:22px">
       <button class="b" id="saveBatch">Записать на флешку</button>
+      <button class="b g" id="cancelBatch">Отмена</button>
       <button class="b g" id="saveTpl">Сохранить как шаблон</button>
       <button class="b g" id="delTpl">Удалить шаблон</button>
     </div>
@@ -205,7 +217,7 @@ const TESTS = {quick: {cpu_s: 30, ram_s: 60, disk_s: 8, gpu_s: 30}, std: {cpu_s:
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const st = {flash: null, batch: null, reports: []};
+const st = {flash: null, acc: null, reports: [], edit: null};
 const ICON = {ok: "✅", warn: "⚠️", fail: "❌"};
 
 $("cpuList").innerHTML = CPUS.map(c => `<option value="${c.m}">`).join("");
@@ -243,13 +255,14 @@ async function sub(dir, name, kind, create = false) {
   for await (const [n, h] of dir.entries()) if (h.kind === kind && nfc(n) === nfc(name)) return h;
   return kind === "directory" ? dir.getDirectoryHandle(nfc(name), {create}) : dir.getFileHandle(nfc(name), {create});
 }
+async function rm(dir, name) { for await (const [n] of dir.entries()) if (nfc(n) === nfc(name)) { await dir.removeEntry(n, {recursive: true}); return true; } return false; }
 async function readJSON(dir, name) { try { const f = await (await sub(dir, name, "file")).getFile(); return JSON.parse(await f.text()); } catch (e) { return null; } }
 async function writeFile(dir, name, data) { const h = await sub(dir, name, "file", true); const w = await h.createWritable(); await w.write(data); await w.close(); }
 async function reportsDir(create = true) { return sub(st.flash, "отчёты", "directory", create); }
 
 async function loadFlash() {
   if (!st.flash) return;
-  st.batch = await readJSON(st.flash, "партия.json");
+  st.acc = normAcc(await readJSON(st.flash, "партия.json"));
   st.reports = [];
   try {
     const rd = await reportsDir();
@@ -260,9 +273,9 @@ async function loadFlash() {
     }
   } catch (e) {}
   st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number);
-  $("flashState").textContent = "флешка: " + st.flash.name + (st.batch ? " · " + st.batch.name : "");
+  $("flashState").textContent = "флешка: " + st.flash.name + (st.acc ? " · " + accTitle() : "");
   $("reload").classList.remove("hide");
-  renderFlash();
+  renderFlash(); renderBatchList();
 }
 
 $("pickFlash").onclick = async () => {
@@ -283,19 +296,35 @@ function verdictCell(r) {
   const c = r.verdict_code;
   return `<span class="v-${c}">${ICON[c] || "…"} ${esc(r.verdict || "не завершена")}</span>`;
 }
-function curReports() { return st.reports.filter(r => st.batch && r.batch_id === st.batch.batch_id); }
+// приёмка = несколько партий; старый формат (одна партия в корне) — приёмка из одной партии
+function normAcc(raw) {
+  if (!raw) return null;
+  const acc = Array.isArray(raw.batches) ? raw : {acceptance_id: raw.batch_id, name: "", created: raw.created, batches: [raw]};
+  acc.batches = (acc.batches || []).filter(b => b && b.batch_id);
+  return acc;
+}
+const batches = () => st.acc?.batches || [];
+const accTitle = () => st.acc?.name || (st.acc?.created ? "Приёмка от " + st.acc.created.split("-").reverse().join(".") : "Приёмка");
+const totalCount = () => batches().reduce((a, b) => a + (+b.count || 0), 0);
+function curReports() { const ids = new Set(batches().map(b => b.batch_id)); return st.reports.filter(r => ids.has(r.batch_id)); }
+function statsHtml(list) {
+  const n = k => list.filter(r => r.verdict_code === k).length;
+  return `<div><b>${list.length}</b>проверено</div><div><b class="v-ok">${n("ok")}</b>годен</div>
+    <div><b class="v-warn">${n("warn")}</b>с замечаниями</div><div><b class="v-fail">${n("fail")}</b>не годен</div>`;
+}
 
 function renderFlash() {
-  const card = $("curBatch");
-  card.classList.remove("hide");
-  if (!st.batch) { $("cbName").textContent = "На флешке нет партии"; $("cbMeta").textContent = "Создайте её во вкладке «Новая приёмка»."; }
-  else { $("cbName").textContent = st.batch.name; $("cbMeta").textContent = `Партия ${st.batch.batch_id} · создана ${st.batch.created || ""} · ожидается ПК: ${st.batch.count || "?"}`; }
-  const cur = curReports(), other = st.reports.filter(r => !cur.includes(r));
-  const n = k => cur.filter(r => r.verdict_code === k).length;
-  $("cbStats").innerHTML = st.batch ? `<div><b>${cur.length}</b>проверено</div><div><b class="v-ok">${n("ok")}</b>годен</div>
-    <div><b class="v-warn">${n("warn")}</b>с замечаниями</div><div><b class="v-fail">${n("fail")}</b>не годен</div>` : "";
-  let h = table(cur);
-  if (other.length) h += `<h3>Отчёты других партий на флешке (${other.length})</h3>` + table(other, true);
+  $("curBatch").classList.remove("hide");
+  const bs = batches(), cur = curReports(), other = st.reports.filter(r => !cur.includes(r));
+  if (!bs.length) { $("cbName").textContent = "На флешке нет партий"; $("cbMeta").textContent = "Добавьте их во вкладке «Партии»."; $("cbStats").innerHTML = ""; }
+  else { $("cbName").textContent = accTitle(); $("cbMeta").textContent = `Партий: ${bs.length}` + (totalCount() ? ` · ожидается ПК: ${totalCount()}` : "");
+         $("cbStats").innerHTML = statsHtml(cur); }
+  let h = "";
+  for (const b of bs) {
+    const list = cur.filter(r => r.batch_id === b.batch_id);
+    h += (bs.length > 1 ? `<h3>${esc(b.name)} <span class="mut small">· ${list.length}${b.count ? " из " + b.count : ""} проверено</span></h3>` : "") + table(list);
+  }
+  if (other.length) h += `<h3>Отчёты без партии (${other.length})</h3>` + table(other, true);
   $("cbTable").innerHTML = h;
   $("cbTable").querySelectorAll("a[data-f]").forEach(a => a.onclick = () => openReport(a.dataset.f));
 }
@@ -351,34 +380,87 @@ function fillForm(b) {
 }
 const slug = s => s.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 30);
 
+function renderBatchList() {
+  const bs = batches();
+  $("accTitle").textContent = bs.length ? `${accTitle()} — партий: ${bs.length}` : "Партии приёмки";
+  if (!st.flash) { $("batchList").innerHTML = `<p class="mut">Сначала выберите флешку на вкладке «Флешка и отчёты».</p>`; return; }
+  $("batchList").innerHTML = bs.length ? bs.map((b, i) => {
+    const n = st.reports.filter(r => r.batch_id === b.batch_id).length;
+    return `<div class="bl"><div class="grow"><b>${esc(b.name)}</b> <span class="mut small">· ${b.count ? b.count + " ПК" : "кол-во не указано"}${n ? ` · проверено ${n}` : ""}</span>
+      <div class="small mut">${esc(specText(b.spec))}</div></div>
+      <button class="b g" data-ed="${i}">Изменить</button><button class="b g" data-del="${i}" title="Удалить партию">Удалить</button></div>`;
+  }).join("") : `<p class="mut">На флешке пока нет ни одной партии — нажмите «+ Добавить партию».</p>`;
+  $("batchList").querySelectorAll("[data-ed]").forEach(b => b.onclick = () => editBatch(bs[+b.dataset.ed]));
+  $("batchList").querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteBatch(bs[+b.dataset.del]));
+}
+function openForm(b) {
+  st.edit = b ? b.batch_id : null;
+  $("formTitle").textContent = b ? `Партия «${b.name}» — изменить` : "Новая партия — что должно быть в компьютерах";
+  fillForm(b || {count: 10, spec: {}, tests: {}});
+  $("batchForm").classList.remove("hide"); msg("batchMsg", "");
+  $("batchForm").scrollIntoView({behavior: "smooth"});
+  $("bName").focus();
+}
+const editBatch = b => openForm(b);
+function closeForm() { st.edit = null; $("batchForm").classList.add("hide"); }
+$("addBatch").onclick = () => { if (!st.flash) return msg("listMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err"); openForm(null); };
+$("cancelBatch").onclick = closeForm;
+
+async function writeAcc() {
+  if (st.acc && st.acc.batches.length) await writeFile(st.flash, "партия.json", JSON.stringify({version: 2, ...st.acc}, null, 1));
+  else await rm(st.flash, "партия.json");
+  await loadFlash();
+}
+
 $("saveBatch").onclick = async () => {
   if (!st.flash) return msg("batchMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err");
   const name = $("bName").value.trim();
   if (!name) return msg("batchMsg", "Впишите название партии.", "err");
   await loadFlash();
+  const today = new Date().toISOString().slice(0, 10);
+  if (!st.acc) st.acc = {acceptance_id: `${today}-${Math.random().toString(36).slice(2, 6)}`, name: "", created: today, batches: []};
+  if (batches().some(b => b.name.trim().toLowerCase() === name.toLowerCase() && b.batch_id !== st.edit))
+    return msg("batchMsg", "Партия с таким названием уже есть — назовите иначе.", "err");
+  const data = {name, count: +$("bCount").value || undefined, spec: formSpec(), tests: formTests()};
+  const old = batches().find(b => b.batch_id === st.edit);
+  if (old) Object.assign(old, data);
+  else st.acc.batches.push({batch_id: `${today}-${slug(name)}-${Math.random().toString(36).slice(2, 6)}`, created: today, ...data});
+  await writeAcc();
+  closeForm();
+  $("lFrom").value = 1; $("lTo").value = totalCount() || 10;
+  msg("listMsg", `Партия «${esc(name)}» ${old ? "изменена" : "добавлена"} и записана на флешку.`, "ok");
+};
+
+async function deleteBatch(b) {
+  const n = st.reports.filter(r => r.batch_id === b.batch_id).length;
+  if (!confirm(`Удалить партию «${b.name}»?` + (n ? `\n\nПо ней уже есть отчёты (${n}) — они останутся на флешке в разделе «Отчёты без партии».` : ""))) return;
+  st.acc.batches = st.acc.batches.filter(x => x.batch_id !== b.batch_id);
+  if (st.edit === b.batch_id) closeForm();
+  await writeAcc();
+  msg("listMsg", `Партия «${esc(b.name)}» удалена.`, "ok");
+}
+
+$("newAcc").onclick = async () => {
+  if (!st.flash) return msg("listMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err");
+  await loadFlash();
+  if (!st.reports.length && !batches().length) return openForm(null);
+  if (!confirm("Начать новую приёмку?\n\nВсе партии будут убраны с флешки." + (st.reports.length ?
+      ` Отчёты (${st.reports.length}) сначала сохранятся в архив на этом компьютере (выберите папку для архива), потом удалятся с флешки.` : ""))) return;
   if (st.reports.length) {
-    const ok = confirm(`На флешке ${st.reports.length} отчёт(ов) прошлой приёмки «${st.batch?.name || "?"}».\n\n` +
-      "Сначала они будут сохранены в архив на этом компьютере (выберите папку для архива), потом удалены с флешки.\n\nПродолжить?");
-    if (!ok) return;
     const done = await archiveBatch();
-    if (!done) return msg("batchMsg", "Архив не сохранён — флешка не изменена.", "err");
+    if (!done) return msg("listMsg", "Архив не сохранён — флешка не изменена.", "err");
     await clearReports();
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const batch = {batch_id: `${today}-${slug(name)}-${Math.random().toString(36).slice(2, 6)}`, name, created: today,
-                 count: +$("bCount").value || undefined, spec: formSpec(), tests: formTests()};
-  await writeFile(st.flash, "партия.json", JSON.stringify(batch, null, 1));
-  try { await st.flash.removeEntry("Приёмка.html"); } catch (e) {}
-  await loadFlash();
-  $("lFrom").value = 1; $("lTo").value = batch.count || 10;
-  msg("batchMsg", `Готово: партия «${esc(name)}» записана на флешку. Можно печатать наклейки (вкладка «Наклейки») и начинать проверку.`, "ok");
+  st.acc = null; await writeAcc();
+  msg("listMsg", "Флешка очищена. Добавьте партии новой приёмки.", "ok");
+  openForm(null);
 };
 
 async function clearReports() {
   const rd = await reportsDir();
   const names = []; for await (const [n] of rd.entries()) names.push(n);
   for (const n of names) await rd.removeEntry(n, {recursive: true});
-  try { await st.flash.removeEntry("Приёмка.html"); } catch (e) {}
+  await rm(st.flash, "Приёмка.html");
 }
 
 // шаблоны — в браузере этого компьютера
@@ -404,7 +486,7 @@ function qrSvg(text, mm) {
 function renderLabels() {
   const [cols, rows, w, h, topMm] = SHEETS[$("lSheet").value];
   const from = Math.max(1, +$("lFrom").value || 1), to = Math.max(from, +$("lTo").value || from), cp = Math.max(1, +$("lCopies").value || 1);
-  const name = st.batch?.name || "Партия", bid = st.batch?.batch_id || "";
+  const name = st.acc ? accTitle() : "Приёмка", bid = st.acc?.acceptance_id || "";
   const box = $("labels");
   box.style.gridTemplateColumns = `repeat(${cols}, ${w}mm)`; box.style.gridAutoRows = `${h}mm`;
   document.documentElement.style.setProperty("--pm", topMm ? `${topMm}mm 0` : "0");
@@ -412,7 +494,7 @@ function renderLabels() {
   for (let n = from; n <= to; n++) for (let k = 0; k < cp; k++) {
     const num = String(n).padStart(2, "0");
     html += `<div class="lbl" style="width:${w}mm;height:${h}mm">${qrSvg(`PRIEMKA|${bid}|${num}`, qmm)}
-      <div><div class="n">№${num}</div><div class="t">${esc(name)}<br>${esc((st.batch?.created || ""))}</div></div></div>`;
+      <div><div class="n">№${num}</div><div class="t">${esc(name)}</div></div></div>`;
   }
   box.innerHTML = html;
 }
@@ -421,10 +503,11 @@ $("printLabels").onclick = () => { renderLabels(); window.print(); };
 // ---------- акт ----------
 const inv = r => r.inventory || {};
 function actRows() {
-  return curReports().map(r => {
+  return curReports().sort((a, b) => a.number - b.number).map(r => {
     const i = inv(r), b = i.board || {};
     return {
       "№": String(r.number).padStart(2, "0"),
+      "Партия": r.batch_name || "",
       "Серийный № ПК": r.serial,
       "Плата (S/N)": `${b.vendor || ""} ${b.model || ""} (${b.serial || "—"})`.trim(),
       "Процессор": i.cpu?.model || "",
@@ -446,12 +529,12 @@ function renderAct() {
   const rows = actRows(), cols = Object.keys(rows[0] || {}).filter(k => k !== "_r");
   const n = k => rows.filter(r => r._r.verdict_code === k).length;
   d.innerHTML = `<h2>АКТ приёмки компьютерной техники</h2>
-    <p>Партия: <b>${esc(st.batch?.name || "")}</b> (${esc(st.batch?.batch_id || "")})<br>
-    Проверено: ${rows.length}${st.batch?.count ? " из " + st.batch.count : ""} · годен: ${n("ok")} · с замечаниями: ${n("warn")} · не годен: ${n("fail")}</p>
+    <p><b>${esc(accTitle())}</b> · партий: ${batches().length}<br>
+    Проверено: ${rows.length}${totalCount() ? " из " + totalCount() : ""} · годен: ${n("ok")} · с замечаниями: ${n("warn")} · не годен: ${n("fail")}</p>
     ${rows.length ? `<table class="small"><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` + rows.map((r, i) => `<tr>${cols.map(c =>
       c === "Инв. номер" ? `<td><input data-i="${i}" class="invno" value="${esc(r[c])}" style="width:110px"></td>` :
       c === "Вердикт" ? `<td>${verdictCell(r._r)}</td>` : `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("") + "</table>" : `<p class="mut">Отчётов этой партии пока нет.</p>`}
-    <p style="margin-top:30px">Спецификация: ${esc(specText(st.batch?.spec))}</p>
+    <h3 style="margin-top:30px">Спецификации партий</h3>${batches().map(b => `<p>${esc(b.name)}${b.count ? ` (${b.count} шт.)` : ""}: ${esc(specText(b.spec))}</p>`).join("")}
     <p style="margin-top:40px">Приёмку провели: _______________________ / _______________ /&nbsp;&nbsp;&nbsp;«___» __________ 20__ г.</p>`;
   d.querySelectorAll(".invno").forEach(inp => inp.onchange = async () => {
     const r = rows[+inp.dataset.i]._r; r.inventory_number = inp.value.trim();
@@ -471,15 +554,15 @@ function specText(s) {
 }
 function actWorkbook() {
   const rows = actRows().map(r => { const o = {...r}; delete o._r; return o; });
-  const head = [["АКТ приёмки компьютерной техники"], [`Партия: ${st.batch?.name || ""} (${st.batch?.batch_id || ""})`],
-                [`Спецификация: ${specText(st.batch?.spec)}`], []];
+  const head = [["АКТ приёмки компьютерной техники"], [accTitle()],
+                ...batches().map(b => [`${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${specText(b.spec)}`]), []];
   const ws = XLSX.utils.aoa_to_sheet(head);
-  XLSX.utils.sheet_add_json(ws, rows, {origin: "A5"});
-  ws["!cols"] = [5, 14, 30, 26, 18, 24, 40, 20, 22, 60, 16, 14].map(w => ({wch: w}));
+  XLSX.utils.sheet_add_json(ws, rows, {origin: "A" + (head.length + 1)});
+  ws["!cols"] = [5, 22, 14, 30, 26, 18, 24, 40, 20, 22, 60, 16, 14].map(w => ({wch: w}));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Акт");
   return wb;
 }
-function actFileName() { return `Акт приёмки ${slug(st.batch?.name || "партия")} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
+function actFileName() { return `Акт ${slug(accTitle())} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
 $("actXlsx").onclick = () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err"); XLSX.writeFile(actWorkbook(), actFileName()); };
 $("actPrint").onclick = () => { renderAct(); window.print(); };
 $("actArchive").onclick = async () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err");
@@ -492,7 +575,7 @@ async function archiveBatch() {
     if (root && !(await perm(root))) root = null;
     if (!root) { root = await window.showDirectoryPicker({id: "priemka-archive", mode: "readwrite", startIn: "documents"}); await hset("archive", root); }
   } catch (e) { return null; }
-  const name = `${(st.batch?.created || new Date().toISOString().slice(0, 10))} ${(st.batch?.name || "без партии").replace(/[\\/:*?"<>|]/g, "-")}`;
+  const name = `${(st.acc?.created || new Date().toISOString().slice(0, 10))} ${(batches().map(b => b.name).join(", ") || "без партии").slice(0, 80).replace(/[\\/:*?"<>|]/g, "-")}`;
   const dst = await sub(root, name, "directory", true);
   const dstR = await sub(dst, "отчёты", "directory", true);
   const rd = await reportsDir();
@@ -500,7 +583,7 @@ async function archiveBatch() {
   for (const n of ["партия.json", "Приёмка.html"]) {
     try { await writeFile(dst, n, await (await sub(st.flash, n, "file")).getFile()); } catch (e) {}
   }
-  if (st.reports.length && st.batch) {
+  if (st.reports.length && st.acc) {
     const out = XLSX.write(actWorkbook(), {type: "array", bookType: "xlsx"});
     await writeFile(dst, actFileName(), new Blob([out]));
   }
@@ -511,7 +594,8 @@ async function archiveBatch() {
 if (!window.showDirectoryPicker) { $("noFS").classList.remove("hide"); document.querySelectorAll("section:not(#t-flash), #t-flash > .card:not(#noFS)").forEach(e => e.classList.add("hide")); } else $("noFS").classList.add("hide");
 (async () => { const h = await hget("flash"); if (h) { try { if (await h.queryPermission({mode: "readwrite"}) === "granted") { st.flash = h; await loadFlash(); } else {
   $("pickFlash").textContent = "Открыть флешку снова"; $("pickFlash").onclick = async () => { if (await perm(h)) { st.flash = h; await loadFlash(); } }; } } catch (e) {} } })();
-window.__priemka = {st, loadFlash, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook};
+window.__priemka = {st, loadFlash, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook, openForm, deleteBatch, renderBatchList};
+renderBatchList();
 </script>
 </body>
 </html>

@@ -27,15 +27,31 @@ def flash_root():
 
 
 def load_batch(root):
+    """Приёмка с флешки: {"acceptance_id", "name", "created", "batches": [партия, ...]}.
+
+    Старый формат (одна партия в корне файла) превращается в приёмку из одной партии.
+    """
     try:
         with open(os.path.join(root, "партия.json"), encoding="utf-8") as f:
-            b = json.load(f)
-        b.setdefault("tests", {})
-        return b
+            raw = json.load(f)
     except FileNotFoundError:
         return None
     except Exception as e:
         return {"error": f"файл партия.json повреждён: {e}"}
+    if isinstance(raw.get("batches"), list):
+        acc = raw
+    else:
+        acc = {"acceptance_id": raw.get("batch_id"), "name": raw.get("name", ""),
+               "created": raw.get("created", ""), "batches": [raw]}
+    acc["batches"] = [b for b in acc["batches"] if isinstance(b, dict) and b.get("batch_id")]
+    for b in acc["batches"]:
+        b.setdefault("tests", {})
+        b.setdefault("spec", {})
+    return acc
+
+
+def batch_ids(acc):
+    return {b["batch_id"] for b in (acc or {}).get("batches", [])}
 
 
 def all_reports(root):
@@ -62,8 +78,12 @@ def find_previous(root, ids):
     return best
 
 
-def next_number(root, batch_id):
-    nums = [r.get("number", 0) for r in all_reports(root) if r.get("batch_id") == batch_id]
+def next_number(root, acc):
+    """Номера сквозные на всю приёмку — на складе №07 один, в какой бы партии он ни был."""
+    ids = batch_ids(acc)
+    aid = (acc or {}).get("acceptance_id")
+    nums = [r.get("number", 0) for r in all_reports(root)
+            if not acc or r.get("batch_id") in ids or (aid and r.get("acceptance_id") == aid)]
     return max(nums, default=0) + 1
 
 
@@ -80,7 +100,7 @@ def save(root, rep):
         try:
             with open(old, encoding="utf-8") as fh:
                 o = json.load(fh)
-            if o.get("batch_id") == rep.get("batch_id") and o.get("uid") == rep.get("uid") and \
+            if o.get("uid") == rep.get("uid") and \
                     not old.startswith(base):
                 os.remove(old)
                 h = old[:-5] + ".html"
@@ -96,8 +116,10 @@ def save(root, rep):
 
 def rebuild_summary(root):
     reps = all_reports(root)
-    batch = load_batch(root) or {}
-    _write(os.path.join(root, "Приёмка.html"), report.summary_html(batch, reps))
+    acc = load_batch(root)
+    if not acc or acc.get("error"):
+        acc = {}
+    _write(os.path.join(root, "Приёмка.html"), report.summary_html(acc, reps))
 
 
 def _write(path, text):
