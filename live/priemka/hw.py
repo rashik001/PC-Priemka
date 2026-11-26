@@ -174,12 +174,17 @@ def nvidia_query():
     return res
 
 
+# Не ошибки драйвера видеокарты: контроллер USB-C на картах RTX 20xx (функция .3, модуль i2c-nvidia-gpu,
+# ucsi_ccg) часто пишет i2c timeout — карта и драйвер при этом в порядке.
+BENIGN_NV = re.compile(r"nvidia-gpu [0-9a-f:.]+\.[1-9]:|i2c-nvidia-gpu|ucsi_ccg|nvidia-gpu.*i2c", re.I)
+
+
 def nvidia_driver_state():
     """(загружен ли, версия, строки ошибок из журнала ядра)."""
     ver = read("/proc/driver/nvidia/version")
     code, log = run("journalctl -k -b --no-pager -o cat 2>/dev/null | grep -iE 'NVRM|nvidia' | "
                     "grep -iE 'fail|error|xid|fallen|timeout|unable|not supported|mismatch' | tail -8")
-    errors = [l for l in log.splitlines() if l.strip()]
+    errors = [l for l in log.splitlines() if l.strip() and not BENIGN_NV.search(l)]
     m = re.search(r"Kernel Module(?: for x86_64)?\s+([\d.]+)", ver)
     return bool(ver), (m.group(1) if m else ""), errors
 

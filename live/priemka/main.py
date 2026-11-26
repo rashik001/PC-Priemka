@@ -246,33 +246,76 @@ class App:
         if len(self.batches) <= 1:
             self.batch = self.batches[0] if self.batches else NOSPEC
             return self.new_number(keep)
-        scored = []
-        for b in self.batches:
-            rows = specmod.compare(b.get("spec", {}), self.inv)
+        shown = self.batches[:9]
+        res = []  # (партия, строки сверки, совпало, не совпало, всего)
+        for bt in shown:
+            rows = specmod.compare(bt.get("spec", {}), self.inv)
             ok = sum(r["status"] == "ok" for r in rows)
             bad = sum(r["status"] == "fail" for r in rows)
-            scored.append((bad, -ok, b, ok, ok + bad + sum(r["status"] == "warn" for r in rows)))
-        best = min(scored, key=lambda x: (x[0], x[1]))[2]
+            res.append((bt, rows, ok, bad, ok + bad + sum(r["status"] == "warn" for r in rows)))
+        best = min(res, key=lambda x: (x[3], -x[2]))[0]
+
+        # строки таблицы: параметры, которые заданы хоть в одной партии
+        def keyed(rows):
+            seen, out = {}, {}
+            for r in rows:
+                if r["status"] not in ("ok", "fail", "warn"):
+                    continue
+                k = (r["section"], r["param"])
+                seen[k] = seen.get(k, 0) + 1
+                out[k + (seen[k],)] = r
+            return out
+        per = [keyed(x[1]) for x in res]
+        order = []
+        for kd in per:
+            for k in kd:
+                if k not in order:
+                    order.append(k)
+
         fr = self.clear()
         self.header(fr, "Из какой партии этот компьютер?",
-                    "Я сверил железо со всеми партиями приёмки. Enter — согласиться, или нажмите номер партии.")
-        box = tk.Frame(fr, bg=C["bg"])
-        box.pack(fill="both", expand=True, pady=(int(24 * self.s), 0))
-        for i, b in enumerate(self.batches[:9], 1):
-            bad, _, _, ok, total = next(x for x in scored if x[2] is b)
-            is_best = b is best
-            row = tk.Frame(box, bg=C["info"] if is_best else C["bg"], cursor="hand2")
-            row.pack(fill="x", pady=int(6 * self.s))
+                    "Сверил железо со всеми партиями. Enter — согласиться с выделенной, или нажмите номер партии.")
+        grid = tk.Frame(fr, bg=C["bg"])
+        grid.pack(fill="both", expand=True, pady=(int(18 * self.s), 0))
+        n = len(shown)
+        font = "small" if len(order) <= 10 and n <= 3 else "tiny"
+        full = self.W - int(160 * self.s)
+        w_param, w_act = int(full * 0.17), int(full * (0.25 if n <= 3 else 0.2))
+        w_b = max(int(120 * self.s), (full - w_param - w_act) // n - 12)
+        pad = int(5 * self.s)
+
+        def cell(r, c, text, fg=None, bgc=None, wrap=None, fnt=None):
+            lb = self.label(grid, text, fnt or font, fg, bgc, wrap=wrap or w_b)
+            lb.grid(row=r, column=c, sticky="nsew", padx=1, pady=1, ipadx=pad, ipady=pad)
+            return lb
+
+        cell(0, 0, "Параметр", C["mut"], C["soft"], w_param, "tiny")
+        cell(0, 1, "В этом ПК", C["mut"], C["soft"], w_act, "tiny")
+        for j, (bt, rows, ok, bad, total) in enumerate(res):
+            is_best = bt is best
+            bgc = C["info"] if is_best else C["soft"]
             fg = "#fff" if is_best else C["fg"]
-            mark = "  ← подходит" if is_best else ""
-            self.label(row, f"[{i}]  {b.get('name', '')}{mark}", "text", fg).pack(anchor="w", padx=14, pady=(8, 0))
-            info = (f"совпало {ok} из {total}" + (f", не совпало {bad}" if bad else "")) if total else "спецификация пустая"
-            self.label(row, f"{info}   ·   {spec_short(b.get('spec') or {})}", "small",
-                       "#fff" if is_best else (C["fail"] if bad else C["mut"])).pack(anchor="w", padx=14, pady=(0, 8))
-            pick = lambda _e=None, bb=b: self._use_batch(bb, keep)
-            for w in [row] + row.winfo_children():
-                w.bind("<Button-1>", pick)
-            self.keys[str(i)] = pick
+            info = (f"совпало {ok} из {total}" if total else "спецификация пустая") + ("  ← подходит" if is_best else "")
+            hd = cell(0, 2 + j, f"[{j + 1}]  {bt.get('name', '')}\n{info}", fg, bgc, w_b, font)
+            hd.configure(cursor="hand2")
+            pick = lambda _e=None, bb=bt: self._use_batch(bb, keep)
+            hd.bind("<Button-1>", pick)
+            self.keys[str(j + 1)] = pick
+        for i, k in enumerate(order, 1):
+            any_row = next(kd[k] for kd in per if k in kd)
+            zebra = C["bg"] if i % 2 else "#f7f7f9"
+            cell(i, 0, f"{k[0]}: {k[1].lower()}", C["mut"], zebra, w_param, "tiny")
+            cell(i, 1, any_row["actual"], C["fg"], zebra, w_act)
+            for j, kd in enumerate(per):
+                r = kd.get(k)
+                if not r:
+                    cell(i, 2 + j, "—  не задано", C["mut"], zebra)
+                    continue
+                st = r["status"]
+                cell(i, 2 + j, f"{ICON[st]}  {r['expected']}", C.get(st, C["fg"]), zebra)
+        if not order:
+            self.label(grid, "В партиях не задано ни одного параметра — выберите партию по названию.",
+                       "text", C["mut"]).grid(row=1, column=0, columnspan=2 + n, sticky="w", pady=20)
         self.buttons(fr, [(f"Партия «{best.get('name', '')}»  [Enter]", ["return", "space"], C["info"],
                            lambda: self._use_batch(best, keep))])
 
