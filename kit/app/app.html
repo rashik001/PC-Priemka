@@ -15,7 +15,8 @@ nav{display:flex;gap:4px;flex-wrap:wrap}
 nav button{background:none;border:0;padding:8px 14px;border-radius:8px;font:inherit;color:var(--mut);cursor:pointer}
 nav button.on{background:var(--soft);color:var(--fg);font-weight:600}
 #flashState{margin-left:auto;font-size:13px;color:var(--mut)}
-main{max-width:1120px;margin:0 auto;padding:22px 24px 60px}
+main{max-width:1120px;margin:0 auto;padding:22px 24px 60px}main.wide{max-width:none}
+.actwrap{overflow-x:auto}table.act td{font-size:12.5px;line-height:1.35}table.act ul{margin:0;padding-left:14px}table.act li{margin:0 0 3px}table.act td.nw{white-space:nowrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
 h2{font-size:17px;margin:0 0 12px}h3{font-size:15px;margin:18px 0 8px}
 .mut{color:var(--mut)}.small{font-size:13px}
@@ -49,6 +50,11 @@ a{color:var(--acc);cursor:pointer}
   body,main{background:#fff;padding:0;margin:0;max-width:none}
   .card.print{border:0;padding:0;margin:0}
   .lbl{border:0}
+  .actwrap{overflow:visible}
+  table.act{table-layout:auto;width:100%}
+  table.act td,table.act th{font-size:7.5pt;padding:3px 4px;min-width:0!important;white-space:normal!important}
+  table.act ul{padding-left:10px}
+  table.act .invno{border:0;border-bottom:1px solid #999;border-radius:0;width:70px!important;padding:2px;background:none;color:#000}
   @page{size:A4;margin:var(--pm,8mm)}
 }
 </style>
@@ -236,6 +242,7 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab
 function showTab(t) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
   ["flash", "batch", "labels", "act"].forEach(x => $("t-" + x).classList.toggle("hide", x !== t));
+  document.querySelector("main").classList.toggle("wide", t === "act");
   if (t === "labels") renderLabels();
   if (t === "act") renderAct();
 }
@@ -498,10 +505,16 @@ function renderLabels() {
   }
   box.innerHTML = html;
 }
-$("printLabels").onclick = () => { renderLabels(); window.print(); };
+$("printLabels").onclick = () => { renderLabels(); pageSize("A4"); window.print(); };
 
 // ---------- акт ----------
 const inv = r => r.inventory || {};
+// короче для акта: «11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz» → «Intel Core i5-11400F»
+const tidy = t => String(t || "").replace(/\((R|TM|C)\)|®|™/gi, "").replace(/\b\d+(st|nd|rd|th) Gen /gi, "")
+  .replace(/ @ ?[\d.]+ ?GHz/gi, "").replace(/ CPU\b/g, "").replace(/ \d+-Core Processor/gi, "").replace(/ {2,}/g, " ").trim();
+const VENDORS = [[/Micro-Star/i, "MSI"], [/ASUSTeK/i, "ASUS"], [/Gigabyte/i, "Gigabyte"], [/ASRock/i, "ASRock"],
+  [/Hewlett|^HP\b/i, "HP"], [/Lenovo/i, "Lenovo"], [/Dell/i, "Dell"], [/Acer/i, "Acer"], [/Biostar/i, "Biostar"]];
+const vendor = v => { for (const [re, n] of VENDORS) if (re.test(v || "")) return n; return String(v || "").replace(/,? (Co\.|Ltd\.?|Inc\.?|Corporation|Technology)/gi, "").trim(); };
 function actRows() {
   return curReports().sort((a, b) => a.number - b.number).map(r => {
     const i = inv(r), b = i.board || {};
@@ -509,19 +522,27 @@ function actRows() {
       "№": String(r.number).padStart(2, "0"),
       "Партия": r.batch_name || "",
       "Серийный № ПК": r.serial,
-      "Плата (S/N)": `${b.vendor || ""} ${b.model || ""} (${b.serial || "—"})`.trim(),
-      "Процессор": i.cpu?.model || "",
-      "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}` : "",
-      "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(g => g.name + (g.vram_gb ? ` ${g.vram_gb} ГБ` : "")).join(", ") || "встроенная",
-      "Накопители (S/N)": (i.disks || []).map(d => `${d.model} ${d.size_gb} ГБ (${d.serial})`).join("; "),
-      "MAC": (i.network || []).filter(n => !n.wifi).map(n => n.mac).join(", "),
+      "Плата (S/N)": `${vendor(b.vendor)} ${b.model || ""}`.trim() + `\nS/N ${b.serial || "—"}`,
+      "Процессор": tidy(i.cpu?.model),
+      "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}`.trim() : "",
+      "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(g => g.name.replace(/^NVIDIA GeForce /, "") + (g.vram_gb ? ` ${g.vram_gb} ГБ` : "")).join("\n") || "встроенная",
+      "Накопители (S/N)": (i.disks || []).map(d => `${d.kind || ""} ${d.size_gb} ГБ ${tidy(d.model)} · ${d.serial}`.trim()).join("\n"),
+      "MAC": (i.network || []).filter(n => !n.wifi).map(n => n.mac).join("\n"),
       "Вердикт": r.verdict || "не завершена",
-      "Замечания": (r.problems || []).join("; "),
-      "Дата проверки": (r.started || "").slice(0, 16),
+      "Замечания": (r.problems || []).map(tidy).join("\n"),
+      "Дата проверки": (r.started || "").slice(0, 16).replace("T", " "),
       "Инв. номер": r.inventory_number || "",
       _r: r,
     };
   });
+}
+const br = t => esc(t).replace(/\n/g, "<br>");
+function actCell(c, v, r, i) {
+  if (c === "Инв. номер") return `<td><input data-i="${i}" class="invno" value="${esc(v)}" style="width:110px"></td>`;
+  if (c === "Вердикт") return `<td class="nw">${verdictCell(r._r)}</td>`;
+  if (c === "Замечания") return `<td style="min-width:260px">${v ? "<ul>" + v.split("\n").map(x => `<li>${esc(x)}</li>`).join("") + "</ul>" : "—"}</td>`;
+  if (c === "№" || c === "MAC" || c === "Дата проверки") return `<td class="nw">${br(v)}</td>`;
+  return `<td>${br(v)}</td>`;
 }
 function renderAct() {
   const d = $("actDoc");
@@ -531,9 +552,8 @@ function renderAct() {
   d.innerHTML = `<h2>АКТ приёмки компьютерной техники</h2>
     <p><b>${esc(accTitle())}</b> · партий: ${batches().length}<br>
     Проверено: ${rows.length}${totalCount() ? " из " + totalCount() : ""} · годен: ${n("ok")} · с замечаниями: ${n("warn")} · не годен: ${n("fail")}</p>
-    ${rows.length ? `<table class="small"><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` + rows.map((r, i) => `<tr>${cols.map(c =>
-      c === "Инв. номер" ? `<td><input data-i="${i}" class="invno" value="${esc(r[c])}" style="width:110px"></td>` :
-      c === "Вердикт" ? `<td>${verdictCell(r._r)}</td>` : `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("") + "</table>" : `<p class="mut">Отчётов этой партии пока нет.</p>`}
+    ${rows.length ? `<div class="actwrap"><table class="act"><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
+      rows.map((r, i) => `<tr>${cols.map(c => actCell(c, r[c], r, i)).join("")}</tr>`).join("") + "</table></div>" : `<p class="mut">Отчётов этой партии пока нет.</p>`}
     <h3 style="margin-top:30px">Спецификации партий</h3>${batches().map(b => `<p>${esc(b.name)}${b.count ? ` (${b.count} шт.)` : ""}: ${esc(specText(b.spec))}</p>`).join("")}
     <p style="margin-top:40px">Приёмку провели: _______________________ / _______________ /&nbsp;&nbsp;&nbsp;«___» __________ 20__ г.</p>`;
   d.querySelectorAll(".invno").forEach(inp => inp.onchange = async () => {
@@ -543,6 +563,8 @@ function renderAct() {
     msg("actMsg", `Инв. номер для №${String(r.number).padStart(2, "0")} сохранён.`, "ok");
   });
 }
+function pageSize(sz) { let el = $("pageSize"); if (!el) { el = document.createElement("style"); el.id = "pageSize"; document.head.appendChild(el); }
+  el.textContent = `@media print{@page{size:${sz}}}`; }
 function specText(s) {
   if (!s) return "не задана";
   const p = [];
@@ -564,7 +586,7 @@ function actWorkbook() {
 }
 function actFileName() { return `Акт ${slug(accTitle())} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
 $("actXlsx").onclick = () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err"); XLSX.writeFile(actWorkbook(), actFileName()); };
-$("actPrint").onclick = () => { renderAct(); window.print(); };
+$("actPrint").onclick = () => { renderAct(); pageSize("A4 landscape"); window.print(); };
 $("actArchive").onclick = async () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err");
   const ok = await archiveBatch(); if (ok) msg("actMsg", "Партия сохранена в архив: " + esc(ok), "ok"); };
 
