@@ -38,6 +38,9 @@ $info = foreach ($p in $parts) {
 }
 Say "`nРазделы на флешке «$($disk.FriendlyName)»:" White
 foreach ($x in $info) {
+  if ($x.Part.MbrType -in 5, 15 -or $x.Part.Type -eq 'Extended') {
+    Say ("   расширенный раздел (контейнер для логических томов ниже), {0:N1} ГБ" -f ($x.Size / 1GB)); continue
+  }
   Say ("   раздел {0}  {1,-3} {2,-6} {3,-12} размер {4,6:N1} ГБ, свободно {5,6:N1} ГБ" -f $x.Part.PartitionNumber, $x.Letter,
        $(if ($x.FS) { $x.FS } else { '—' }), $x.Label, ($x.Size / 1GB), ($x.Free / 1GB))
 }
@@ -75,14 +78,25 @@ function Tree-Stat($dir) {
 
 function Add-PriemkaVolume {
   $d = Get-Disk -Number $disk.Number
-  if ($d.PartitionStyle -eq 'MBR' -and $parts.Count -ge 4) { throw 'на флешке уже 4 раздела (максимум для MBR) — новый том создать нельзя.' }
-  if ($d.LargestFreeExtent -ge $needVol) {
+  # MBR: максимум 4 основных раздела. Если все заняты, но есть расширенный — том приёмки будет логическим внутри него
+  $ext = $parts | Where-Object { $_.MbrType -in 5, 15 -or $_.Type -eq 'Extended' } | Select-Object -First 1
+  function In-Ext($p) { $ext -and $p.Offset -gt $ext.Offset -and $p.Offset -lt ($ext.Offset + $ext.Size) }
+  $primary = @($parts | Where-Object { -not (In-Ext $_) }).Count
+  $logical = $false
+  if ($d.PartitionStyle -eq 'MBR' -and $primary -ge 4) {
+    if (-not $ext) { throw 'на флешке уже 4 основных раздела (максимум для MBR) и нет расширенного — новый том создать нельзя.' }
+    $logical = $true
+    Say "`nВсе 4 основных раздела MBR заняты — том приёмки будет логическим, внутри расширенного раздела." Yellow
+  }
+  if (-not $logical -and $d.LargestFreeExtent -ge $needVol) {
     Say ("Нераспределённого места хватает ({0:N1} ГБ) — существующие тома не трогаю." -f ($d.LargestFreeExtent / 1GB)) Green
   } else {
     # донор — том с наибольшим свободным местом
-    $donor = $info | Where-Object { $_.FS -and $_.Letter } | Sort-Object Free -Descending | Select-Object -First 1
-    if (-not $donor) { throw 'нет тома, у которого можно взять место.' }
-    $take = $needVol - $d.LargestFreeExtent + 16MB
+    $donor = $info | Where-Object { $_.FS -and $_.Letter -and (-not $logical -or (In-Ext $_.Part)) } |
+      Sort-Object Free -Descending | Select-Object -First 1
+    if (-not $donor) { throw $(if ($logical) { 'внутри расширенного раздела нет тома, у которого можно взять место.' } else { 'нет тома, у которого можно взять место.' }) }
+    if ($logical -and $donor.FS -ne 'NTFS') { throw "логический том $($donor.Letter) в $($donor.FS) — уменьшать умею только NTFS." }
+    $take = $(if ($logical) { $needVol + 16MB } else { $needVol - $d.LargestFreeExtent + 16MB })
     if ($donor.Free -lt $take + 256MB) {
       throw ("на томе {0} свободно {1:N1} ГБ, а нужно {2:N1} ГБ — удалите с него лишние файлы или возьмите флешку больше." -f
              $donor.Letter, ($donor.Free / 1GB), (($take + 256MB) / 1GB))
@@ -137,9 +151,22 @@ function Add-PriemkaVolume {
   }
   # новый том приёмки
   $d = Get-Disk -Number $disk.Number
-  $size = [Math]::Min($needVol, [Math]::Floor($d.LargestFreeExtent / 1MB) * 1MB)
-  if ($d.PartitionStyle -eq 'MBR') { $p = New-Partition -DiskNumber $disk.Number -Size $size -MbrType FAT32 }
-  else { $p = New-Partition -DiskNumber $disk.Number -Size $size }
+  if ($logical) {
+    # логический раздел создаёт только diskpart
+    $size = $needVol
+    $before = @(Get-Partition -DiskNumber $disk.Number | ForEach-Object { "$($_.Offset)" })
+    $dp = Join-Path $env:TEMP 'priemka-diskpart.txt'
+    "select disk $($disk.Number)`ncreate partition logical size=$([int]($needVol / 1MB))" | Out-File -Encoding ascii $dp
+    $out = diskpart /s $dp | Out-String
+    Update-Disk -Number $disk.Number -ErrorAction SilentlyContinue
+    $p = Get-Partition -DiskNumber $disk.Number | Where-Object { "$($_.Offset)" -notin $before } | Select-Object -First 1
+    if (-not $p) { throw "diskpart не создал логический раздел: $($out.Trim())" }
+    try { Set-Partition -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber -MbrType 12 } catch {}
+  } else {
+    $size = [Math]::Min($needVol, [Math]::Floor($d.LargestFreeExtent / 1MB) * 1MB)
+    if ($d.PartitionStyle -eq 'MBR') { $p = New-Partition -DiskNumber $disk.Number -Size $size -MbrType FAT32 }
+    else { $p = New-Partition -DiskNumber $disk.Number -Size $size }
+  }
   Format-Volume -Partition $p -FileSystem FAT32 -NewFileSystemLabel 'PRIEMKA' -Confirm:$false | Out-Null
   $l = (Get-Partition -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber).DriveLetter
   if (-not $l -or $l -eq [char]0) { try { $p | Add-PartitionAccessPath -AssignDriveLetter } catch {} }
