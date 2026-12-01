@@ -69,7 +69,15 @@ def pc_html(rep):
     if tests:
         out.append("<h2>Проверка работоспособности</h2><table><tr><th>Проверка</th><th>Результат</th><th></th></tr>")
         for t in tests:
-            det = "".join(f"<div class=note>{e(d)}</div>" for d in t.get("details", []))
+            if t.get("list"):  # накопители: диск — заголовком, его пункты списком
+                det = "".join(f"<li>{e(d.strip().lstrip('•').strip())}</li>" if d.startswith(" ")
+                              else f"<div class=note style='margin-top:6px'><b>{e(d)}</b></div>"
+                              for d in t.get("details", []))
+                det = det.replace("</b></div><li>", "</b></div><ul style='margin:2px 0'><li>") \
+                         .replace("</li><div", "</li></ul><div")
+                det += "</ul>" if det.endswith("</li>") else ""
+            else:
+                det = "".join(f"<div class=note>{e(d)}</div>" for d in t.get("details", []))
             out.append(f'<tr class="r-{t["status"]}"><td>{e(t["title"])}</td><td>{e(t["summary"])}{det}</td>'
                        f'<td class="st">{ICON.get(t["status"], "")}</td></tr>')
         out.append("</table>")

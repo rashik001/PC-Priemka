@@ -535,6 +535,10 @@ class App:
             done = self.rep["tests"][j] if j < len(self.rep["tests"]) else None
             st = done["status"] if done else ("run" if j == i else "wait")
             col = C.get(st, C["info"] if st == "run" else C["mut"])
+            if done and done.get("list") and done.get("details"):  # накопители — списком под строкой
+                self.label(lst, f"{ICON[st]}  {t}", "small", col).pack(anchor="w", pady=2)
+                self.label(lst, "\n".join(done["details"]), "tiny", C["fg"]).pack(anchor="w", padx=int(36 * self.s))
+                continue
             line = f"{ICON[st]}  {t}" + (f" — {done['summary']}" if done else "")
             self.label(lst, line, "text" if j == i else "small", col).pack(anchor="w", pady=2)
         self.label(fr, title, "big").pack(anchor="w", pady=(int(30 * self.s), 10))
@@ -791,7 +795,8 @@ class App:
         for t in self.rep["tests"] + self.rep["manual"]:
             if t["status"] in ("fail", "warn", "skip"):
                 codes.append(t["status"])
-                probs.append(f"{t['title']}: {t['summary']}" + ("; " + "; ".join(t["details"]) if t.get("details") else ""))
+                det = [] if t.get("list") else t.get("details") or []
+                probs.append(f"{t['title']}: {t['summary']}" + ("; " + "; ".join(det) if det else ""))
         if not self.rep["tests"] and not self.rep["manual"]:
             codes.append("skip")
             probs.append("тесты работоспособности не проводились")
@@ -804,19 +809,12 @@ class App:
 
     def verdict_rows(self):
         """Итог таблицей: (отметка, что проверяли, результат). Сначала сверка по компонентам, потом тесты."""
-        out, sections = [], {}
-        for r in self.rep["compare"]:
-            sections.setdefault(r["section"], []).append(r)
-        for name, items in sections.items():
-            bad = [r for r in items if r["status"] == "fail"]
-            if bad:
-                txt = "; ".join(f"{r['param'].lower()}: заявлено {r['expected']}, по факту {r['actual']}"
-                                + (f" ({r['note']})" if r.get("note") else "") for r in bad)
-                out.append(("fail", f"Сверка: {name.lower()}", txt))
-            elif any(r["status"] == "ok" for r in items):
-                out.append(("ok", f"Сверка: {name.lower()}", "совпадает"))
+        out = []
         for t in self.rep["tests"] + self.rep["manual"]:
             det = [d for d in t.get("details") or [] if d and d != t["summary"]]
+            if t.get("list") and det:  # накопители: только список по дискам
+                out.append((t["status"], t["title"], "\n".join(det), True))
+                continue
             out.append((t["status"], t["title"], t["summary"] + ("\n" + "\n".join(det) if det else "")))
         if not self.rep["tests"] and not self.rep["manual"]:
             out.append(("skip", "Тесты", "не проводились"))
@@ -854,22 +852,63 @@ class App:
         card = tk.Frame(fr, bg=C["bg"], padx=int(16 * self.s), pady=int(10 * self.s))
         card.pack(fill="both", expand=True, pady=(int(12 * self.s), 0))
         tbl = self.scroll_area(card)
-        rows = self.verdict_rows()
-        font = "small"
-        for i, h in enumerate(["", "Проверка", "Результат"]):
-            self.label(tbl, h, "tiny", C["mut"]).grid(row=0, column=i, sticky="w", padx=6)
-        for j, (st, what, txt) in enumerate(rows, 1):
-            s = "ok" if st == "ok" else ("fail" if st in ("fail", "warn") else "skip" if st == "skip" else "")
-            fg = C["ok"] if s == "ok" else (C["fail"] if st == "fail" else C["warn"] if st == "warn" else C["mut"])
-            if st == "note":
-                fg = C["info"]
-            zebra = C["bg"] if j % 2 else "#f5f5f7"
-            self.label(tbl, ICON.get(s, ""), font, fg, zebra).grid(row=j, column=0, sticky="nsew", padx=1, ipadx=6)
-            self.label(tbl, what, font, C["fg"], zebra).grid(row=j, column=1, sticky="nsew", padx=1, ipadx=6, ipady=2)
-            self.label(tbl, txt, font, fg if s == "fail" or st == "note" else C["fg"], zebra,
-                       wrap=int(self.W * 0.64)).grid(row=j, column=2, sticky="nsew", padx=1, ipadx=6, ipady=2)
-        tbl.columnconfigure(1, minsize=int(220 * self.s))
-        tbl.columnconfigure(2, weight=1)
+        self.verdict_table(tbl)
+
+    def verdict_table(self, tbl):
+        """Итог: таблица сверки (компонент · параметр · заявлено · по факту · ✔/✘), под ней — проверки."""
+        font, j = "small", 0
+        head_bg, red_bg = "#e8e8ed", "#fdecea"
+        cell = dict(sticky="nsew", padx=1, pady=1, ipadx=int(8 * self.s), ipady=int(3 * self.s))
+        w_exp, w_act = int(self.W * 0.24), int(self.W * 0.30)
+
+        def title(text):
+            nonlocal j
+            self.label(tbl, text, "text", C["fg"]).grid(row=j, column=0, columnspan=5, sticky="w",
+                                                        pady=(int(14 * self.s) if j else 0, int(4 * self.s)))
+            j += 1
+
+        def header(cols):
+            nonlocal j
+            for c, (text, span) in enumerate(cols):
+                col = sum(sp for _t, sp in cols[:c])
+                self.label(tbl, text, "tiny", C["mut"], head_bg).grid(row=j, column=col, columnspan=span, **cell)
+            j += 1
+
+        rows = [r for r in self.rep["compare"] if r["status"] in ("ok", "fail")]
+        if rows:
+            bad = sum(r["status"] == "fail" for r in rows)
+            title("Сверка характеристик" + (f" — не совпало {bad} из {len(rows)}" if bad else " — всё совпадает"))
+            header([("", 1), ("Компонент", 1), ("Параметр", 1), ("Заявлено", 1), ("По факту", 1)])
+            prev = None
+            for r in rows:
+                fail = r["status"] == "fail"
+                bg = red_bg if fail else C["bg"]
+                fg = C["fail"] if fail else C["fg"]
+                self.label(tbl, ICON[r["status"]], font, C[r["status"]], bg).grid(row=j, column=0, **cell)
+                self.label(tbl, r["section"] if r["section"] != prev else "", font, C["fg"], bg).grid(
+                    row=j, column=1, **cell)
+                self.label(tbl, r["param"], font, C["mut"], bg).grid(row=j, column=2, **cell)
+                self.label(tbl, r["expected"], font, C["fg"], bg, wrap=w_exp).grid(row=j, column=3, **cell)
+                act = r["actual"] + (f"\n{r['note']}" if r.get("note") else "")
+                self.label(tbl, act, font, fg, bg, wrap=w_act).grid(row=j, column=4, **cell)
+                prev = r["section"]
+                j += 1
+        tests = self.verdict_rows()
+        if tests:
+            title("Проверки")
+            header([("", 1), ("Проверка", 1), ("Результат", 3)])
+            for st, what, txt, *lst in tests:
+                s = "ok" if st == "ok" else ("fail" if st in ("fail", "warn") else "skip" if st == "skip" else "")
+                fg = C["ok"] if s == "ok" else (C["fail"] if s == "fail" else C["info"] if st == "note" else C["mut"])
+                bg = red_bg if s == "fail" else C["bg"]
+                self.label(tbl, ICON.get(s, ""), font, fg, bg).grid(row=j, column=0, **cell)
+                self.label(tbl, what, font, C["fg"], bg).grid(row=j, column=1, **cell)
+                self.label(tbl, txt, font, fg if (s == "fail" and not lst) or st == "note" else C["fg"], bg,
+                           wrap=w_exp + w_act).grid(row=j, column=2, columnspan=3, **cell)
+                j += 1
+        tbl.columnconfigure(1, minsize=int(150 * self.s))
+        tbl.columnconfigure(2, minsize=int(150 * self.s))
+        tbl.columnconfigure(4, weight=1)
 
     def save_again(self):
         """Флешку переподключили — найти её заново и записать отчёт, показать итог снова."""

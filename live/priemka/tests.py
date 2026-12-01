@@ -254,15 +254,18 @@ def _link_notes(d):
 def test_disks(cfg, progress, stop, inv):
     sec = int(cfg.get("disk_s", 15))
     if DEMO:
-        return _demo("disk", "Накопители", sec, progress, stop,
-                     _res("disk", "Накопители", OK, "nvme0n1 Samsung SSD 990 EVO 512GB (NVMe 512 ГБ, PCIe 4.0 x4): "
-                          "SMART норма · 0 ч наработки · чтение 3410 МБ/с, 4K 412 тыс. IOPS · "
-                          "запись 2980 МБ/с, 4K 365 тыс. IOPS"))
+        r = _res("disk", "Накопители", OK, "1 диск — норма", [
+            "nvme0n1 — Samsung SSD 990 EVO 512GB, NVMe 512 ГБ, PCIe 4.0 x4",
+            "    • SMART: норма, наработка 0 ч",
+            "    • Чтение: 3410 МБ/с, случайное 4K: 412 тыс. IOPS",
+            "    • Запись: 2980 МБ/с, случайная 4K: 365 тыс. IOPS"])
+        r["list"] = True
+        return _demo("disk", "Накопители", sec, progress, stop, r)
     disks = inv["disks"]
     if not disks:
         return _res("disk", "Накопители", FAIL, "дисков не найдено")
     rsec = max(5, sec // 2)  # случайный доступ 4K
-    lines, st, data = [], OK, {}
+    lines, st, data, all_notes = [], OK, {}, []
     n = len(disks)
     for i, d in enumerate(disks):
         if stop.is_set():
@@ -344,16 +347,25 @@ def test_disks(cfg, progress, stop, inv):
         data[d["dev"]] = {"model": d["model"], "link": link_text(d), "hours": s.get("hours"), "gpt_init": gpt,
                           "read_mbps": mbps, "rand4k_read_iops": iops,
                           "write_tested": bool(do_write), "write_mbps": wmbps, "rand4k_write_iops": wiops}
-        head = f"{d['dev']} {d['model']} ({d['kind']} {d['size_gb']} ГБ" + \
-               (f", {link_text(d)}" if link_text(d) else "") + ")"
-        line = head + ": SMART " + ("норма" if s.get("passed") else "—") + \
-            (f" · {s['hours']} ч наработки" if s.get("hours") is not None else "") + \
-            f" · чтение {mbps or '—'} МБ/с, 4K {_iops(iops)} IOPS" + \
-            (f" · запись {wmbps or '—'} МБ/с, 4K {_iops(wiops)} IOPS" if do_write else
-             " · запись не проверялась: на диске есть данные" if not blank else "")
-        lines.append(line + ("; " + "; ".join(notes) if notes else ""))
-    return _res("disk", "Накопители", st, lines[0] if len(lines) == 1 else f"{len(lines)} диска проверено",
-                lines if len(lines) > 1 else [], data)
+        # списком: заголовок диска и пункты под ним
+        lines.append(f"{d['dev']} — {d['model']}, {d['kind']} {d['size_gb']} ГБ" +
+                     (f", {link_text(d)}" if link_text(d) else ""))
+        smart = ("норма" if s.get("passed") else "НЕИСПРАВЕН" if s.get("passed") is False else "нет данных") + \
+            (f", наработка {s['hours']} ч" if s.get("hours") is not None else "")
+        lines.append(f"    • SMART: {smart}")
+        lines.append(f"    • Чтение: {mbps or '—'} МБ/с, случайное 4K: {_iops(iops)} IOPS")
+        if do_write:
+            lines.append(f"    • Запись: {wmbps or '—'} МБ/с, случайная 4K: {_iops(wiops)} IOPS")
+        elif not blank:
+            lines.append("    • Запись: не проверялась — на диске есть данные")
+        for nt in notes:
+            lines.append(f"    • {nt[:1].upper() + nt[1:]}")
+        all_notes += [f"{d['dev']}: {nt}" for nt in notes]
+    word = "диск" if n == 1 else "диска" if n < 5 else "дисков"
+    summ = f"{n} {word} — норма" if not all_notes else f"{n} {word} · замечания: " + "; ".join(all_notes)
+    r = _res("disk", "Накопители", st, summ, lines, data)
+    r["list"] = True
+    return r
 
 
 # ---------------------------------------------------------------- видеокарта
