@@ -44,6 +44,17 @@ foreach ($v in $vols) {
         } else { Write-Host "ОШИБКА: файл записался с искажениями" -ForegroundColor Red; $bad++ }
     }
     if (Test-Path "$dst\priemka-update") { Remove-Item -Recurse -Force "$dst\priemka-update" }
+    # приёмка добавлена отдельным томом рядом с Windows: её загрузчик стоит и на соседнем разделе — обновить и там
+    if ($v.DriveLetter) {
+        $disk = (Get-Partition -DriveLetter $v.DriveLetter).DiskNumber
+        foreach ($p in Get-Partition -DiskNumber $disk) {
+            if (-not $p.DriveLetter -or $p.DriveLetter -eq $v.DriveLetter) { continue }
+            $eb = "$($p.DriveLetter):\EFI\BOOT"
+            if (-not (Test-Path "$eb\bootx64-windows.efi")) { continue }
+            foreach ($n in "BOOTX64.EFI", "grubx64.efi", "mmx64.efi") { Copy-Item (Join-Path $src "EFI\BOOT\$n") "$eb\$n" -Force }
+            Write-Host "  загрузчик на соседнем разделе $($p.DriveLetter): обновлён" -ForegroundColor Green
+        }
+    }
     $n = @(Get-ChildItem "$dst\ПРИЁМКА\отчёты" -Filter *.json -ErrorAction SilentlyContinue).Count
     Write-Host "  отчётов на флешке: $n, партия: $(if (Test-Path "$dst\ПРИЁМКА\партия.json") {'есть'} else {'нет'})"
 }
