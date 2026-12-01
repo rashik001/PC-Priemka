@@ -193,21 +193,42 @@ function Set-SharedBoot($dst) {
       Say "На разделе $r другой загрузчик GRUB (Linux?) — его не трогаю. Приёмку выбирайте в меню загрузки ПК как второй раздел флешки." Yellow
       continue
     }
+    # маленький служебный раздел (UEFI_NTFS от Rufus и т.п.): места нет, часто только для чтения — не трогаем
+    $need = 0; foreach ($n in 'BOOTX64.EFI', 'grubx64.efi', 'mmx64.efi') { $need += (Get-Item (Join-Path $src "EFI\BOOT\$n")).Length }
+    if (-not $done -and ($v.FileSystemLabel -eq 'UEFI_NTFS' -or $v.SizeRemaining -lt $need + 1MB)) {
+      Say "`nРаздел $r ($($v.FileSystemLabel)) — служебный загрузчик Windows, места на нём нет, его не трогаю." Yellow
+      Say "Приёмку запускайте из меню загрузки ПК (F8/F11/F12): пункт флешки «Partition 3» / второй пункт UEFI флешки." Yellow
+      continue
+    }
     if (-not $done) {
       Say "`nНа разделе $r есть загрузчик другой системы (Windows?). Многие ПК загружают только его, и приёмку не будет видно." Yellow
       Say "Поставить загрузчик приёмки на этот раздел? Та система останется доступна пунктом «Ustanovka Windows» в меню приёмки." Yellow
       if ("$(Read-Host 'Enter — да, N — нет')".Trim() -match '^[NnНн]') { continue }
-      Rename-Item (Join-Path $eb 'BOOTX64.EFI') 'bootx64-windows.efi'
-      foreach ($n in 'grubx64.efi', 'mmx64.efi') {
-        $f = Join-Path $eb $n
-        if ((Test-Path $f) -and -not (Test-Path "$f.orig")) { Rename-Item $f "$n.orig" }
-      }
     }
-    foreach ($n in 'BOOTX64.EFI', 'grubx64.efi', 'mmx64.efi') { Copy-Item (Join-Path $src "EFI\BOOT\$n") (Join-Path $eb $n) -Force }
-    [IO.File]::WriteAllText((Join-Path $eb 'grub.cfg'), $stub)
-    New-Item -ItemType Directory -Force (Join-Path $r 'boot\grub') | Out-Null
-    [IO.File]::WriteAllText((Join-Path $r 'boot\grub\grub.cfg'), $stub)
-    Say "Загрузчик приёмки поставлен на $r (прежний сохранён как EFI\BOOT\bootx64-windows.efi)." Green
+    try {
+      if (-not $done) {
+        Rename-Item (Join-Path $eb 'BOOTX64.EFI') 'bootx64-windows.efi'
+        foreach ($n in 'grubx64.efi', 'mmx64.efi') {
+          $f = Join-Path $eb $n
+          if ((Test-Path $f) -and -not (Test-Path "$f.orig")) { Rename-Item $f "$n.orig" }
+        }
+      }
+      foreach ($n in 'BOOTX64.EFI', 'grubx64.efi', 'mmx64.efi') { Copy-Item (Join-Path $src "EFI\BOOT\$n") (Join-Path $eb $n) -Force }
+      [IO.File]::WriteAllText((Join-Path $eb 'grub.cfg'), $stub)
+      New-Item -ItemType Directory -Force (Join-Path $r 'boot\grub') | Out-Null
+      [IO.File]::WriteAllText((Join-Path $r 'boot\grub\grub.cfg'), $stub)
+      Say "Загрузчик приёмки поставлен на $r (прежний сохранён как EFI\BOOT\bootx64-windows.efi)." Green
+    } catch {
+      # вернуть как было, чтобы та система грузилась по-прежнему
+      if (-not $done -and (Test-Path (Join-Path $eb 'bootx64-windows.efi'))) {
+        try {
+          Copy-Item (Join-Path $eb 'bootx64-windows.efi') (Join-Path $eb 'BOOTX64.EFI') -Force
+          Remove-Item (Join-Path $eb 'bootx64-windows.efi') -Force
+          foreach ($n in 'grubx64.efi', 'mmx64.efi') { $f = Join-Path $eb $n; if (Test-Path "$f.orig") { Move-Item "$f.orig" $f -Force } }
+        } catch {}
+      }
+      Say "Загрузчик на $r поставить не удалось ($($_.Exception.Message)) — раздел оставлен как был. Приёмка на флешке записана, запускайте её из меню загрузки ПК." Yellow
+    }
   }
 }
 
