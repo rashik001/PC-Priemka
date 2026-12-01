@@ -1,7 +1,13 @@
 """Сбор характеристик железа (Linux). В демо-режиме — фиктивный ПК."""
+import copy
+import functools
 import glob
+import json
 import os
 import re
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from util import DEMO, gb, is_junk, num, read, run, run_json
 
@@ -25,7 +31,28 @@ def cpu():
     if ids:
         info["cores"] = len(ids)
     info["model"] = re.sub(r"\s+", " ", info["model"]).strip()
+    if not info["max_mhz"]:
+        khz = [num(read(f), 0) for f in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq")]
+        info["max_mhz"] = int(max(khz or [0]) / 1000)
+    info["l3_mb"] = _l3_mb() or _cache_mb(rows.get("L3 cache") or rows.get("L3"))
     return info
+
+
+def _cache_mb(s):
+    m = re.match(r"\s*([\d.]+)\s*([KMG]?)", str(s or ""))
+    if not m:
+        return 0
+    v = float(m.group(1))
+    return round({"K": v / 1024, "G": v * 1024}.get(m.group(2), v), 1)
+
+
+def _l3_mb():
+    """Весь L3 процессора: сумма уникальных кешей index3 (у Ryzen с двумя CCD их два)."""
+    seen = {}
+    for d in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cache/index[0-9]*"):
+        if read(d + "/level") == "3":
+            seen[read(d + "/shared_cpu_list")] = _cache_mb(read(d + "/size"))
+    return round(sum(seen.values()), 1)
 
 
 def _flatten_lscpu(rows):
@@ -46,7 +73,7 @@ def ram():
     for block in out.split("\n\n"):
         if "Memory Device" not in block:
             continue
-        f = dict(re.findall(r"^\s*([^:\n]+):\s*(.*)$", block, re.M))
+        f = dict(re.findall(r"^[ \t]*([^:\n]+):[ \t]*(.*)$", block, re.M))  # пустое значение не захватывает следующую строку
         size = f.get("Size", "")
         if not size or "No Module" in size or "Not Installed" in size:
             continue
@@ -80,6 +107,13 @@ def ram():
 
 
 # ---------------------------------------------------------------- GPU
+# Встроенная графика Ryzen (APU) сидит не на шине 00, а за внутренним мостом (04:00.0 и т.п.) —
+# узнаём её по кодовому имени ядра из pci.ids / Vulkan
+AMD_APU = re.compile(r"Renoir|Cezanne|Lucienne|Barcelo|Rembrandt|Phoenix|Raphael|Picasso|Raven|Mendocino|"
+                     r"Granite Ridge|Strix|Krackan|Hawk Point|Dragon Range|Vega (Series|Mobile)|"
+                     r"Radeon \d{3}M\b|^(AMD )?Radeon( \(TM\))? Graphics|Radeon Vega \d+ Graphics", re.I)
+
+
 def gpus():
     out = []
     code, txt = run(["lspci", "-Dnnmm"])
@@ -100,14 +134,19 @@ def gpus():
             "vram_gb": 0, "integrated": False,
             "pcie_width_max": read(f"/sys/bus/pci/devices/{addr}/max_link_width"),
             "pcie_speed_max": read(f"/sys/bus/pci/devices/{addr}/max_link_speed"),
+            "pcie": pcie_link(f"/sys/bus/pci/devices/{addr}"),
         }
         vram = read(f"/sys/bus/pci/devices/{addr}/mem_info_vram_total")  # amdgpu
         if vram.isdigit():
             g["vram_gb"] = round(int(vram) / 2**30)
+        if vid == "1002":  # amdgpu пишет в журнал «RAM width 128bits GDDR6»
+            m = re.search(r"RAM width \d+bits (\w+)", kernel_log())
+            if m and not g.get("integrated"):
+                g["mem_type"] = m.group(1).upper()
         # встроенная графика: на шине 0 и Intel/AMD без своей памяти
         # базовые адаптеры (ASPEED на серверных платах, QEMU и т.п.) тоже считаем «встроенными»
         g["integrated"] = (addr.split(":")[1] == "00" and vid in ("8086", "1002")) or \
-            vid not in ("10de", "1002", "8086")
+            vid not in ("10de", "1002", "8086") or (vid == "1002" and bool(AMD_APU.search(g["name"])))
         out.append(g)
     # без драйвера NVIDIA и со старой базой pci.ids имя бывает «Device 2d05» — спросим Vulkan
     if any(not re.search(r"\d{3}", g["name"]) or g["name"].startswith("Device") for g in out):
@@ -119,6 +158,8 @@ def gpus():
     for g in out:
         if g["name"].startswith("Device") or not g["name"]:
             g["name"] = f"неизвестная модель (PCI {g['vendor_id']}:{g['device_id']})"
+        if g["vendor_id"] == "1002" and AMD_APU.search(g["name"]):  # имя могло прийти из Vulkan
+            g["integrated"] = True
     nv = nvidia_query()
     for g in out:
         if g["vendor_id"] == "10de":
@@ -190,6 +231,7 @@ def nvidia_driver_state():
 
 
 # ---------------------------------------------------------------- диски
+@functools.lru_cache(maxsize=1)
 def boot_device():
     """Блочное устройство флешки, с которой загрузились (её не тестируем)."""
     for mnt in ("/cdrom", "/run/live/medium", "/media/cdrom"):
@@ -212,6 +254,7 @@ def disks():
         name = d["name"]
         kind = "NVMe" if name.startswith("nvme") else ("HDD" if str(d.get("rota")) in ("1", "True", "true") else "SSD")
         smart = run_json(["smartctl", "-j", "-a", f"/dev/{name}"], 30) or {}
+        link = pcie_link(f"/sys/block/{name}/device/device") if kind == "NVMe" else {}
         out.append({
             "dev": name, "kind": kind,
             "size_gb": gb(int(d.get("size") or 0)),
@@ -220,6 +263,7 @@ def disks():
             "firmware": smart.get("firmware_version", ""),
             "transport": d.get("tran") or "",
             "smart": _smart_summary(smart),
+            "pcie": link, "sata": sata_link(smart) if not link else {},
         })
     return out
 
@@ -258,19 +302,49 @@ def board():
     }
 
 
+def _pci_names():
+    """{адрес PCI: (класс, имя)} — все устройства из lspci."""
+    res = {}
+    for line in run(["lspci", "-Dnnmm"])[1].splitlines():
+        parts = re.findall(r'"([^"]*)"', line)
+        if len(parts) >= 3:
+            cls = (re.search(r"\[([0-9a-f]{4})\]$", parts[0]) or [None, ""])[1]
+            vendor = re.sub(r"\s*\[[0-9a-f]{4}\]$", "", parts[1])
+            dev = _bracket_name(re.sub(r"\s*\[[0-9a-f]{4}\]$", "", parts[2]))
+            res[line.split(" ", 1)[0]] = (cls, f"{_short_vendor(vendor)} {dev}".strip())
+    return res
+
+
+def _short_vendor(v):
+    return re.sub(r",? (Corporation|Corp\.|Semiconductor Co\., Ltd\.|Technology Co\., Ltd\.|Inc\.|Co\., Ltd\.)$", "",
+                  v.strip())
+
+
 def network():
-    out = []
+    """Сетевые адаптеры: Ethernet и Wi-Fi отдельно. Wi-Fi без драйвера находим по шине PCI (класс 0280)."""
+    out, pci, seen = [], _pci_names(), set()
     for p in sorted(glob.glob("/sys/class/net/*")):
         n = os.path.basename(p)
         if n == "lo" or not os.path.exists(p + "/device"):
             continue  # только физические
+        dev = os.path.realpath(p + "/device")
+        addr = os.path.basename(dev)
+        usb = "/usb" in dev
+        wifi = os.path.exists(p + "/wireless") or os.path.exists(p + "/phy80211")
+        model = pci.get(addr, ("", ""))[1] if addr in pci else             " ".join(x for x in (read(dev + "/../manufacturer"), read(dev + "/../product")) if x)
+        seen.add(addr)
         out.append({
-            "name": n, "mac": read(p + "/address"),
-            "link": read(p + "/carrier") == "1",
+            "name": n, "mac": read(p + "/address"), "kind": "Wi-Fi" if wifi else "Ethernet", "model": model,
+            "usb": usb, "link": read(p + "/carrier") == "1",
             "speed": int(num(read(p + "/speed"), 0) or 0) if read(p + "/carrier") == "1" else 0,
-            "wifi": os.path.exists(p + "/wireless") or os.path.exists(p + "/phy80211"),
+            "wifi": wifi,
             "driver": os.path.basename(os.path.realpath(p + "/device/driver")),
         })
+    for addr, (cls, model) in pci.items():  # адаптер есть, а интерфейса нет — не загрузился драйвер/прошивка
+        if cls in ("0200", "0280") and addr not in seen:
+            out.append({"name": "", "mac": "", "kind": "Wi-Fi" if cls == "0280" else "Ethernet", "model": model,
+                        "usb": False, "link": False, "speed": 0, "wifi": cls == "0280", "driver": "",
+                        "no_driver": True})
     return out
 
 
@@ -288,13 +362,61 @@ def inventory():
     if DEMO:
         import demo
         return demo.inventory()
-    inv = {"cpu": cpu(), "ram": ram(), "gpus": gpus(), "disks": disks(),
-           "board": board(), "network": network(), "secure_boot": secure_boot(),
-           "kernel": run(["uname", "-r"])[1].strip()}
-    loaded, ver, errs = nvidia_driver_state()
+    # всё собираем параллельно: самое долгое (nvidia-smi, smartctl, SPD) не ждёт друг друга
+    timing, t0 = {}, time.time()
+
+    empty = {"cpu": {"model": "не определён", "cores": 0, "threads": 0, "sockets": 1, "max_mhz": 0, "l3_mb": 0},
+             "ram": {"total_gb": 0, "visible_gb": 0, "modules": [], "type": "", "speed": 0, "configured_speed": 0,
+                     "vendors": [], "spd": []},
+             "board": {k: "" for k in ("vendor", "model", "serial", "system_vendor", "system_model",
+                                       "system_serial", "uuid", "bios", "bios_date", "chassis_serial")},
+             "nvidia": (False, "", []), "kernel": "", "secure_boot": None}
+    errors = {}
+
+    def timed(name, fn):
+        """Ошибка в одном пункте не роняет весь сбор: пункт будет пустым, остальное соберётся."""
+        s = time.time()
+        try:
+            return fn()
+        except Exception as e:
+            errors[name] = f"{type(e).__name__}: {e}"
+            return copy.deepcopy(empty.get(name, []))
+        finally:
+            timing[name] = round(time.time() - s, 2)
+
+    jobs = {"cpu": cpu, "ram": ram_full, "gpus": gpus, "disks": disks, "optical": optical, "board": board,
+            "network": network, "secure_boot": secure_boot, "nvidia": nvidia_driver_state,
+            "kernel": lambda: run(["uname", "-r"])[1].strip(),
+            "nv_persist": lambda: run(["nvidia-smi", "-pm", "1"], 15)}  # дальше nvidia-smi отвечает мгновенно
+    with ThreadPoolExecutor(len(jobs)) as ex:
+        fut = {k: ex.submit(timed, k, fn) for k, fn in jobs.items()}
+        res = {k: f.result() for k, f in fut.items()}
+    inv = {k: res[k] for k in ("cpu", "ram", "gpus", "disks", "optical", "board", "network", "secure_boot", "kernel")}
+    timing["всего"] = round(time.time() - t0, 2)
+    inv["timing"] = timing
+    if errors:
+        inv["collect_errors"] = errors
+    loaded, ver, errs = res["nvidia"]
     inv["nvidia_driver"] = {"loaded": loaded, "version": ver, "errors": errs,
                             "needed": any(g["vendor_id"] == "10de" for g in inv["gpus"])}
     return inv
+
+
+def ram_full():
+    r = ram()
+    try:
+        r["spd"] = spd(r["type"], len(r["modules"]))
+        if not r["spd"]:
+            r["spd_error"] = spd_problem()
+        merge_spd(r)
+    except Exception as e:  # SPD — сведения, приёмку из-за него не роняем
+        r["spd"], r["spd_error"] = [], str(e)
+    return r
+
+
+@functools.lru_cache(maxsize=1)
+def kernel_log():
+    return run("journalctl -k -b --no-pager -o cat 2>/dev/null || dmesg", 20)[1]
 
 
 def identity(inv):
@@ -322,3 +444,302 @@ def short_serial(inv):
         if n.get("mac"):
             return "MAC-" + n["mac"].replace(":", "")[-6:].upper()
     return "без-серийника"
+
+
+# ---------------------------------------------------------------- SPD памяти
+# Сам дамп SPD с планок (через SMBus): производитель модуля и чипов, дата, тайминги, XMP/EXPO.
+# dmidecode показывает только то, что BIOS решил пересказать; здесь — первоисточник.
+JEDEC = {  # (банк-1, код с битом чётности) -> имя
+    (0, 0xCE): "Samsung", (0, 0x2C): "Micron", (0, 0xAD): "SK hynix", (0, 0x7A): "Apacer",
+    (0, 0x4F): "Transcend", (0, 0x94): "Smart Modular", (1, 0x98): "Kingston", (2, 0x9E): "Corsair",
+    (4, 0xCD): "G.Skill", (4, 0xCB): "ADATA", (4, 0xEF): "Team Group", (4, 0x43): "Ramaxel",
+    (5, 0x9B): "Crucial", (9, 0xF7): "Netac",
+}
+STD_MTS = (1600, 1866, 2133, 2400, 2666, 2933, 3200, 3600, 4000, 4400, 4800, 5200, 5600, 6000, 6400,
+           6800, 7200, 7600, 8000, 8400, 8800)
+
+
+def jedec_name(b0, b1):
+    if b1 in (0, 0xFF):
+        return ""
+    return JEDEC.get((b0 & 0x7F, b1)) or f"JEDEC {b0 & 0x7F:02X}{b1:02X}"
+
+
+def _s8(x):
+    return x - 256 if x > 127 else x
+
+
+def _bcd(x):
+    return (x >> 4) * 10 + (x & 0xF) if (x >> 4) < 10 and (x & 0xF) < 10 else None
+
+
+def decode_spd(b):
+    """Разобрать дамп SPD DDR4/DDR5 (JEDEC). Возвращает dict или None."""
+    if len(b) < 384:
+        return None
+    if b[2] == 0x0C and len(b) >= 512:      # DDR4
+        typ = "DDR4"
+        tck = b[18] * 125 + _s8(b[125])
+        taa = b[24] * 125 + _s8(b[123])
+        mod, dram, dt, ser, part = b[320:322], b[350:352], b[323:325], b[325:329], b[329:349]
+        xmp, expo = b[384:386] == b"\x0c\x4a", False
+    elif b[2] == 0x12 and len(b) >= 640:    # DDR5
+        typ = "DDR5"
+        tck = b[20] | b[21] << 8
+        taa = b[30] | b[31] << 8
+        mod, dram, dt, ser, part = b[512:514], b[552:554], b[515:517], b[517:521], b[521:551]
+        xmp = len(b) >= 642 and b[640:642] == b"\x0c\x4a"
+        expo = b"EXPO" in b[640:]
+    else:
+        return None
+    mts = round(2e6 / tck) if tck > 0 else 0
+    mts = next((s for s in STD_MTS if abs(s - mts) <= s * 0.01), mts)
+    y, w = _bcd(dt[0]), _bcd(dt[1])
+    return {
+        "type": typ, "speed": mts,
+        "cl": int((taa * 1000 / tck + 974) // 1000) if tck > 0 and taa > 0 else None,
+        "vendor": jedec_name(*mod), "dram_vendor": jedec_name(*dram),
+        "part": bytes(part).decode("ascii", "replace").strip(" \x00�"),
+        "serial": bytes(ser).hex().upper(),
+        "date": f"{2000 + y} г., неделя {w}" if y is not None and w and w <= 53 else "",
+        "xmp": xmp, "expo": expo,
+        "hex": bytes(b).hex(),
+    }
+
+
+def _spd_files():
+    files = []
+    for drv in ("ee1004", "spd5118"):
+        for dev in sorted(glob.glob(f"/sys/bus/i2c/drivers/{drv}/*-00[5][0-7]")):
+            f = next(iter(glob.glob(dev + "/eeprom") + glob.glob(dev + "/*/nvmem") + glob.glob(dev + "/*/*/nvmem")), "")
+            if f:
+                files.append((os.path.basename(dev), f))
+    return files
+
+
+def _spd_instantiate(ram_type):
+    """Если ядро само не завело устройства SPD — заводим на SMBus-контроллере (только чтение)."""
+    drv = "spd5118" if "DDR5" in ram_type else ("ee1004" if "DDR4" in ram_type else "")
+    if not drv:
+        return
+    for ad in glob.glob("/sys/bus/i2c/devices/i2c-*"):
+        if not re.search(r"SMBus (I801|PIIX4)", read(ad + "/name")):
+            continue
+        bus = ad.rsplit("-", 1)[1]
+        for addr in range(0x50, 0x58):
+            dev = f"{ad}/{bus}-00{addr:02x}"
+            if os.path.exists(dev):
+                continue
+            try:
+                with open(ad + "/new_device", "w") as f:
+                    f.write(f"{drv} 0x{addr:02x}")
+            except OSError:
+                continue
+            if not os.path.exists(dev + "/driver"):  # пустой слот — убрать
+                try:
+                    with open(ad + "/delete_device", "w") as f:
+                        f.write(f"0x{addr:02x}")
+                except OSError:
+                    pass
+
+
+def spd(ram_type="", modules=0):
+    """Прочитать SPD планок с шины SMBus — только если ядро само получило эту шину.
+    Обычная загрузка безопасная: если BIOS держит SMBus за собой, ядро её не трогает и мы тоже — тогда работаем по
+    dmidecode. Пункт меню «как CPU-Z» добавляет acpi_enforce_resources=lax и забирает шину принудительно."""
+    run(["modprobe", "-a", "i2c-i801", "i2c-piix4", "ee1004", "spd5118"])
+    files = _spd_files()
+    if len(files) < max(1, modules):  # ядро завело не все планки — доводим вручную
+        _spd_instantiate(ram_type)
+        files = _spd_files()
+    out = []
+    for addr, f in files:
+        try:
+            with open(f, "rb") as fh:
+                d = decode_spd(fh.read())
+        except OSError:
+            continue
+        if d:
+            d["addr"] = addr
+            out.append(d)
+    return out
+
+
+def _hexid(s):
+    return re.sub(r"[^0-9A-F]", "", str(s or "").upper()).lstrip("0")
+
+
+def merge_spd(ram):
+    """Свести dmidecode и SPD: SPD дополняет и уточняет, без SPD остаётся dmidecode."""
+    mods, spds = ram.get("modules") or [], list(ram.get("spd") or [])
+    pairs = {}
+    for i, m in enumerate(mods):
+        hit = next((s for s in spds if _hexid(s["serial"]) and _hexid(s["serial"]) == _hexid(m.get("serial"))), None)
+        if hit:
+            pairs[i] = hit
+            spds.remove(hit)
+    rest = [i for i in range(len(mods)) if i not in pairs]
+    if spds and len(spds) == len(rest):  # серийники не совпали (BIOS пишет их по-своему) — по порядку слотов
+        pairs.update(zip(rest, spds))
+        spds = []
+    for i, m in enumerate(mods):
+        s = pairs.get(i)
+        if not s:
+            m["source"] = "BIOS (dmidecode)"
+            continue
+        m["source"] = "SPD + BIOS"
+        if is_junk(m.get("vendor")) or re.fullmatch(r"(0x)?[0-9A-Fa-f]{2,8}|unknown.*", m.get("vendor") or "", re.I):
+            m["vendor"] = s["vendor"]
+        if is_junk(m.get("part")):
+            m["part"] = s["part"]
+        if not m.get("type"):
+            m["type"] = s["type"]
+        m.update(spd_addr=s["addr"], dram_vendor=s["dram_vendor"], date=s["date"], cl=s["cl"],
+                 jedec_speed=s["speed"], xmp=s["xmp"], expo=s["expo"])
+    ram["spd_unmatched"] = spds
+    ram["vendors"] = sorted({m["vendor"] for m in mods if not is_junk(m.get("vendor"))})
+    return ram
+
+
+def spd_problem():
+    """Почему SPD не прочитался — по журналу ядра."""
+    if not glob.glob("/sys/bus/i2c/devices/i2c-*/name") or not any(
+            re.search(r"SMBus", read(f)) for f in glob.glob("/sys/bus/i2c/devices/i2c-*/name")):
+        code, log = run("journalctl -k -b --no-pager -o cat 2>/dev/null | grep -iE 'i801|piix4|smbus' | tail -3")
+        return "контроллер SMBus не запустился" + (f": {log.strip().splitlines()[-1]}" if log.strip() else "")
+    return "SMBus есть, но SPD на ней не отвечает (плата закрыла доступ или SPD за мультиплексором)"
+
+
+# ---------------------------------------------------------------- дисководы
+def optical():
+    out = []
+    boot = boot_device()
+    for p in sorted(glob.glob("/sys/block/sr*")):
+        n = os.path.basename(p)
+        if n == boot:
+            continue
+        out.append({"dev": n, "vendor": read(p + "/device/vendor"), "model": read(p + "/device/model"),
+                    "firmware": read(p + "/device/rev"), "usb": "/usb" in os.path.realpath(p)})
+    return out
+
+
+# ---------------------------------------------------------------- линк PCIe / SATA
+PCIE_GEN = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
+
+
+def pcie_gen(speed):
+    v = num(speed)
+    return PCIE_GEN.get(v) if v else None
+
+
+def pcie_link(dev_path):
+    """Линк PCIe устройства и порта, в который оно вставлено."""
+    p = os.path.realpath(dev_path)
+    if not os.path.exists(p + "/current_link_speed"):
+        return {}
+    i = lambda s: int(s) if s.isdigit() else None
+    r = {"gen": pcie_gen(read(p + "/current_link_speed")), "width": i(read(p + "/current_link_width")),
+         "gen_max": pcie_gen(read(p + "/max_link_speed")), "width_max": i(read(p + "/max_link_width"))}
+    up = os.path.dirname(p)
+    if os.path.exists(up + "/max_link_speed"):
+        r["slot_gen"] = pcie_gen(read(up + "/max_link_speed"))
+        r["slot_width"] = i(read(up + "/max_link_width"))
+    return r
+
+
+def sata_link(smart):
+    s = smart.get("interface_speed") or {}
+    cur, mx = s.get("current") or {}, s.get("max") or {}
+    if not cur and not mx:
+        return {}
+    return {"current": cur.get("string", ""), "max": mx.get("string", ""),
+            "current_u": cur.get("units_per_second"), "max_u": mx.get("units_per_second")}
+
+
+# ---------------------------------------------------------------- пустой диск → GPT
+def _zeros(fh, off, n=1 << 20):
+    fh.seek(off)
+    return not fh.read(n).strip(b"\x00")
+
+
+def disk_blank(dev):
+    """Диск полностью чистый: нет разделов и сигнатур, первый и последний МБ — нули."""
+    lj = run_json(["lsblk", "-J", "-b", "-o", "NAME,PTTYPE,FSTYPE,SIZE", f"/dev/{dev}"]) or {}
+    bd = (lj.get("blockdevices") or [{}])[0]
+    if bd.get("pttype") or bd.get("fstype") or bd.get("children"):
+        return False
+    code, out = run(["wipefs", "-n", "-J", f"/dev/{dev}"])
+    if code != 0 or json.loads(out or '{"signatures": []}').get("signatures"):
+        return False
+    try:
+        with open(f"/dev/{dev}", "rb") as fh:
+            size = fh.seek(0, 2)
+            return size > (4 << 20) and _zeros(fh, 0) and _zeros(fh, size - (1 << 20))
+    except OSError:
+        return False
+
+
+def gpt_image(sectors, lbs=512, disk_guid=None):
+    """Пустая таблица GPT по спецификации UEFI 2.x: {номер сектора: байты}.
+    Защитный MBR (LBA 0), основной заголовок (LBA 1) и массив записей (LBA 2…), копия в конце диска."""
+    import struct
+    import uuid
+    import zlib
+    ents = 128 * 128                       # 128 записей по 128 байт
+    es = (ents + lbs - 1) // lbs           # секторов под массив записей
+    last = sectors - 1
+    first_use, last_use = 2 + es, last - es - 1
+    guid = disk_guid or uuid.uuid4().bytes_le
+    ecrc = zlib.crc32(bytes(ents)) & 0xFFFFFFFF
+
+    def header(my, alt, entries_lba):
+        h = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x00010000, 92, 0, 0, my, alt, first_use, last_use,
+                        guid, entries_lba, 128, 128, ecrc)
+        h = h[:16] + struct.pack("<I", zlib.crc32(h) & 0xFFFFFFFF) + h[20:]
+        return h + bytes(lbs - 92)
+
+    mbr = bytearray(lbs)
+    mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff", 1, min(last, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+    out = {0: bytes(mbr), 1: header(1, last, 2), last: header(last, 1, last - es)}
+    for i in range(es):                    # массивы записей — нули (разделов нет)
+        out[2 + i] = bytes(lbs)
+        out[last - es + i] = bytes(lbs)
+    return out
+
+
+def _write_gpt(dev):
+    """Записать пустую GPT без внешних программ (если в образе нет sfdisk)."""
+    lbs = int(read(f"/sys/block/{dev}/queue/logical_block_size") or 512)
+    fd = os.open(f"/dev/{dev}", os.O_RDWR | os.O_SYNC)
+    try:
+        sectors = os.lseek(fd, 0, os.SEEK_END) // lbs
+        if sectors < 128:
+            raise OSError("слишком маленький диск")
+        for lba, data in sorted(gpt_image(sectors, lbs).items()):
+            os.lseek(fd, lba * lbs, os.SEEK_SET)
+            os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def init_gpt(dev):
+    """Создать пустую таблицу разделов GPT. Только для дисков, где disk_blank() == True."""
+    if not disk_blank(dev):
+        return False, "диск не пустой — не трогаем"
+    try:
+        p = subprocess.run(["sfdisk", "--quiet", "--wipe", "never", f"/dev/{dev}"], input="label: gpt\n",
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            return False, (p.stderr or p.stdout).strip()[:200]
+    except FileNotFoundError:  # в образе нет sfdisk — пишем таблицу сами
+        try:
+            _write_gpt(dev)
+        except OSError as e:
+            return False, f"запись GPT: {e}"
+    except subprocess.TimeoutExpired as e:
+        return False, f"sfdisk: {e}"
+    run(["blockdev", "--rereadpt", f"/dev/{dev}"])
+    pt = (run_json(["lsblk", "-J", "-o", "PTTYPE", f"/dev/{dev}"]) or {}).get("blockdevices", [{}])[0].get("pttype")
+    return (True, "") if pt in (None, "gpt") else (False, f"после разметки таблица: {pt}")

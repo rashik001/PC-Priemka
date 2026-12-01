@@ -4,7 +4,8 @@
 T=/run/priemka-flash
 mkdir -p $T
 if ! mountpoint -q $T; then
-  if mountpoint -q /cdrom; then
+  # при «toram» /cdrom — копия флешки в памяти: отчёты туда писать нельзя, нужна сама флешка (по метке)
+  if mountpoint -q /cdrom && ! grep -qw toram /proc/cmdline; then
     mount -o remount,rw /cdrom 2>/dev/null
     mount --bind /cdrom $T
   else

@@ -1,7 +1,10 @@
 """HTML-отчёты: по одному ПК и сводка по флешке. Самодостаточные файлы, открываются в любом браузере."""
 import html
 
-ICON = {"ok": "✅", "fail": "❌", "warn": "⚠️", "skip": "⏭", "info": "ℹ️"}
+from spec import net_text
+from util import link_text, pcie_text
+
+ICON = {"ok": "✅", "fail": "❌", "warn": "❌", "skip": "–", "info": ""}
 WORD = {"ok": "норма", "fail": "не совпадает / ошибка", "warn": "замечание", "skip": "пропущено", "info": "сведения"}
 VERDICT_CLASS = {"ok": "v-ok", "warn": "v-warn", "fail": "v-fail", "progress": "v-prog"}
 
@@ -81,25 +84,48 @@ def pc_html(rep):
           ("BIOS", f"{b.get('bios', '')} от {b.get('bios_date', '')}"),
           ("UUID", b.get("uuid")),
           ("Процессор", inv.get("cpu", {}).get("model"))]
-    for m in inv.get("ram", {}).get("modules", []):
+    ram = inv.get("ram", {})
+    for m in ram.get("modules", []):
+        extra = (f" · чипы {m['dram_vendor']}" if m.get("dram_vendor") else "") +                 (f" · JEDEC {m['jedec_speed']} CL{m['cl']}" if m.get("jedec_speed") and m.get("cl") else "") +                 (" · XMP" if m.get("xmp") else "") + (" · EXPO" if m.get("expo") else "") +                 (f" · выпуск {m['date']}" if m.get("date") else "")
         kv.append((f"Память {m['slot']}", f"{m['size_gb']:g} ГБ {m['type']}-{m['speed']} · {m['vendor']} "
-                                          f"{m['part']} · S/N {m['serial']}"))
+                                          f"{m['part']} · S/N {m['serial']}{extra}"
+                                          f"{' · данные: ' + m['source'] if m.get('source') else ''}"))
+    for m in ram.get("spd_unmatched", []):
+        kv.append((f"SPD {m.get('addr', '')}", f"{m['type']}-{m['speed']}" + (f" CL{m['cl']}" if m.get("cl") else "") +
+                   f" · {m['vendor'] or '?'} {m['part']} · чипы {m['dram_vendor'] or '?'} · S/N {m['serial']}" +
+                   (f" · {m['date']}" if m.get("date") else "") + (" · XMP" if m.get("xmp") else "") +
+                   (" · EXPO" if m.get("expo") else "")))
+    if "spd" in ram and not ram["spd"]:
+        kv.append(("SPD памяти", "не прочитан, данные о памяти — из BIOS (dmidecode)" +
+                   (f". Причина: {ram['spd_error']}" if ram.get("spd_error") else "") +
+                   ". Для полного чтения загрузите флешку пунктом «как CPU-Z»."))
     for g in inv.get("gpus", []):
         kv.append(("Видео", f"{g['name']} ({g['vendor']}) · PCI {g['vendor_id']}:{g['device_id']}"
+                            f"{' · ' + pcie_text(g['pcie']) if pcie_text(g.get('pcie')) else ''}"
                             f"{' · S/N ' + g['serial'] if g.get('serial') and g['serial'] not in ('[N/A]', 'N/A') else ''}"
                             f"{' · драйвер ' + g['driver_version'] if g.get('driver_version') else ''}"))
     for d in inv.get("disks", []):
         s = d.get("smart", {})
-        kv.append((f"Диск {d['dev']}", f"{d['model']} · {d['size_gb']} ГБ {d['kind']} · S/N {d['serial']} · "
+        kv.append((f"Диск {d['dev']}", f"{d['model']} · {d['size_gb']} ГБ {d['kind']}"
+                                       f"{' · ' + link_text(d) if link_text(d) else ''} · S/N {d['serial']} · "
                                        f"прошивка {d.get('firmware', '')} · наработка {s.get('hours', '?')} ч"))
+    for o in inv.get("optical", []):
+        kv.append((f"Дисковод {o['dev']}", f"{o['vendor']} {o['model']} · прошивка {o['firmware']}" +
+                   (" · внешний USB" if o.get("usb") else "")))
+    if "optical" in inv and not inv["optical"]:
+        kv.append(("Дисковод", "нет"))
     for n in inv.get("network", []):
-        kv.append((f"Сеть {n['name']}", f"MAC {n['mac']}{' · Wi-Fi' if n['wifi'] else ''}"
-                                        f"{' · линк ' + str(n['speed']) + ' Мбит/с' if n['link'] else ' · кабель не подключён'}"))
+        kv.append((f"{n.get('kind') or ('Wi-Fi' if n['wifi'] else 'Ethernet')} {n['name']}".strip(), net_text(n)))
     sb = inv.get("secure_boot")
     kv.append(("Secure Boot", "включён" if sb else ("выключен" if sb is False else "нет данных")))
     for k, v in kv:
         out.append(f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>")
     out.append("</table>")
+    if ram.get("spd"):
+        out.append("<h2>Дамп SPD памяти</h2>" + "".join(
+            f'<details><summary>{e(m.get("addr", ""))} · {e(m["part"])}</summary>'
+            f'<pre style="font-size:11px;white-space:pre-wrap">{_hexdump(m.get("hex", ""))}</pre></details>'
+            for m in ram["spd"]))
     out.append(f'<p class="mut">Программа приёмки ПК {e(rep.get("app_version", ""))} · партия {e(rep.get("batch_id"))}</p>')
     return _page(f"№{rep['number']:02d} {rep.get('batch_name', '')}", "".join(out))
 
@@ -172,3 +198,8 @@ def spec_lines(sp):
     if (sp.get("board") or {}).get("model"):
         out.append(("Плата", sp["board"]["model"]))
     return out
+
+
+def _hexdump(hx):
+    b = bytes.fromhex(hx or "")
+    return "\n".join(f"{i:04x}  " + " ".join(f"{x:02x}" for x in b[i:i + 16]) for i in range(0, len(b), 16))

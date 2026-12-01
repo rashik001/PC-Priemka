@@ -4,6 +4,7 @@ progress(доля 0..1, строка-состояние); stop — threading.Eve
 Результат: {"key", "title", "status": ok/fail/warn/skip, "summary", "details": [...строки...], "data": {...}}
 """
 import glob
+import json
 import os
 import re
 import signal
@@ -11,7 +12,7 @@ import subprocess
 import time
 
 import hw
-from util import DEMO, num, read, run
+from util import DEMO, link_text, num, read, run
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
 
@@ -29,8 +30,9 @@ def _worst(*st):
 
 
 def _spawn(cmd, **kw):
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            start_new_session=True, **kw)
+    # кодировка явно и без падений: странный байт в выводе теста не должен ронять весь тест
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                            errors="replace", start_new_session=True, **kw)
 
 
 def _kill(p, sig=signal.SIGTERM):
@@ -144,12 +146,18 @@ def test_cpu(cfg, progress, stop):
     if throttled > 0:
         st = _worst(st, WARN)
         notes.append(f"сброс частот от перегрева: {throttled} раз")
-    summ = f"{sec} с полной нагрузки, " + ("ошибок нет" if st != FAIL else "ЕСТЬ ОШИБКИ")
+    # производительность: bogo ops/s stress-ng — сравнивать между ПК одной партии (одинаковое железо → близкие числа)
+    m = re.search(r"\bcpu\s+\d+\s+[\d.]+\s+[\d.]+\s+[\d.]+\s+([\d.]+)", out)
+    perf = round(float(m.group(1))) if m else None
+    summ = f"{sec} с полной нагрузки на {os.cpu_count()} потоков, " + ("ошибок нет" if st != FAIL else "ЕСТЬ ОШИБКИ")
     if tmax:
         summ += f" · макс. {tmax:.0f} °C"
     if fav:
         summ += f" · {fav / 1000:.1f} ГГц"
-    return _res("cpu", "Процессор", st, summ, notes, {"temp_max": tmax, "mhz_avg": fav, "throttled": throttled})
+    if perf:
+        summ += f" · {perf} оп/с"
+    return _res("cpu", "Процессор", st, summ, notes,
+                {"temp_max": tmax, "mhz_avg": fav, "throttled": throttled, "bogo_ops_s": perf})
 
 
 # ---------------------------------------------------------------- память
@@ -185,15 +193,77 @@ def test_ram(cfg, progress, stop):
 
 
 # ---------------------------------------------------------------- диски
+WRITE_OFF = 1 << 30  # запись — только с 1 ГиБ от начала и не ближе 1 ГиБ к концу: таблицу GPT не задеваем
+WRITE_MAX = 8 << 30  # и не больше 8 ГиБ
+
+
+def _write_span(size_b):
+    return min(WRITE_MAX, max(1 << 28, size_b - 2 * WRITE_OFF))
+
+
+def _fio(dev, rw, bs, sec, size_b=0):
+    cmd = ["fio", f"--name={rw}", f"--filename=/dev/{dev}", f"--rw={rw}", f"--bs={bs}", "--iodepth=32",
+           "--ioengine=libaio", "--direct=1", f"--runtime={sec}", "--time_based", "--output-format=json"]
+    if "write" in rw:
+        cmd += [f"--offset={WRITE_OFF}", f"--size={_write_span(size_b)}"]
+    else:
+        cmd += ["--readonly"]
+    return _spawn(cmd)
+
+
+def _fio_res(out, op="read"):
+    """(МБ/с, IOPS) из json fio."""
+    try:
+        r = json.loads(out[out.index("{"):])["jobs"][0][op]
+        return round(r["bw_bytes"] / 1e6), round(r["iops"])
+    except Exception:
+        m = re.search(r'"bw_bytes"\s*:\s*(\d+)', out)
+        return (round(int(m.group(1)) / 1e6) if m and op == "read" else None), None
+
+
+def _iops(v):
+    return "—" if not v else (f"{v / 1000:.0f} тыс." if v >= 1000 else str(v))
+
+
+def _min_read(d):
+    """Ожидаемый минимум последовательного чтения, МБ/с — по фактическому интерфейсу."""
+    if d["kind"] == "HDD":
+        return 60
+    gen = (d.get("pcie") or {}).get("gen")
+    if d["kind"] == "NVMe":
+        return {5: 4000, 4: 2000, 3: 1200}.get(gen, 800)
+    return 200 if (d.get("sata") or {}).get("current_u") and d["sata"]["current_u"] < 60 else 300
+
+
+def _link_notes(d):
+    """(статус, замечания) по линку PCIe/SATA."""
+    l, s = d.get("pcie") or {}, d.get("sata") or {}
+    if l.get("gen") and l.get("gen_max"):
+        can_gen = min(l["gen_max"], l.get("slot_gen") or l["gen_max"])
+        can_w = min(l.get("width_max") or 99, l.get("slot_width") or 99)
+        if l["gen"] < can_gen or (l.get("width") and can_w < 99 and l["width"] < can_w):
+            return WARN, [f"линк PCIe {l['gen']}.0 x{l.get('width')} ниже возможного {can_gen}.0 x{can_w} — "
+                          "проверьте слот M.2 / настройки BIOS"]
+        if l.get("slot_gen") and l["slot_gen"] < l["gen_max"]:
+            return OK, [f"диск PCIe {l['gen_max']}.0, но слот только PCIe {l['slot_gen']}.0 — скорость ограничена слотом"]
+    if s.get("current_u") and s.get("max_u") and s["current_u"] < s["max_u"]:
+        return WARN, [f"SATA работает на {s['current']} вместо {s['max']} — проверьте порт и кабель"]
+    return OK, []
+
+
 def test_disks(cfg, progress, stop, inv):
     sec = int(cfg.get("disk_s", 15))
     if DEMO:
         return _demo("disk", "Накопители", sec, progress, stop,
-                     _res("disk", "Накопители", OK, "nvme0n1: SMART норма · 0 ч наработки · чтение 3410 МБ/с"))
+                     _res("disk", "Накопители", OK, "nvme0n1 Samsung SSD 990 EVO 512GB (NVMe 512 ГБ, PCIe 4.0 x4): "
+                          "SMART норма · 0 ч наработки · чтение 3410 МБ/с, 4K 412 тыс. IOPS · "
+                          "запись 2980 МБ/с, 4K 365 тыс. IOPS"))
     disks = inv["disks"]
     if not disks:
         return _res("disk", "Накопители", FAIL, "дисков не найдено")
+    rsec = max(5, sec // 2)  # случайный доступ 4K
     lines, st, data = [], OK, {}
+    n = len(disks)
     for i, d in enumerate(disks):
         if stop.is_set():
             return _res("disk", "Накопители", SKIP, "пропущено оператором")
@@ -220,33 +290,70 @@ def test_disks(cfg, progress, stop, inv):
             if (s.get("written_gb") or 0) > 200:
                 notes.append(f"записано {s['written_gb']} ГБ — диск, похоже, не новый")
                 st = _worst(st, WARN)
-        # скорость последовательного чтения (только чтение, данные не трогаем)
-        p = _spawn(["fio", "--name=read", f"--filename=/dev/{d['dev']}", "--readonly", "--rw=read",
-                    "--bs=1M", "--iodepth=32", "--ioengine=libaio", "--direct=1", f"--runtime={sec}",
-                    "--time_based", "--output-format=json"])
-        skipped, out = _timed(p, sec, lambda f, t: progress((i + f) / len(disks), f"{d['dev']}: {t}"), stop,
-                              f"Чтение {d['dev']}")
-        if skipped:
+        ls, ln = _link_notes(d)
+        st, notes = _worst(st, ls), notes + ln
+
+        # чистый (неинициализированный) диск: на нём можно проверить запись и разметить в GPT
+        blank = hw.disk_blank(d["dev"])
+        gpt = None
+        if cfg.get("gpt_init") and blank:
+            progress(i / n, f"{d['dev']}: разметка GPT")
+            ok, err = hw.init_gpt(d["dev"])
+            gpt = "создана" if ok else "ошибка"
+            notes.append("диск был пустой — создана таблица разделов GPT" if ok else f"не удалось разметить в GPT: {err}")
+            if not ok:
+                st = _worst(st, WARN)
+
+        # скорость. Чтение — всегда (данные не трогаем). Запись — только если диск был чистым.
+        size_b = int(d["size_gb"] * 1e9)
+        do_write = blank and cfg.get("disk_write", True) and size_b > 4 * WRITE_OFF
+        phases = [("read", "1M", sec, "Последовательное чтение"), ("randread", "4k", rsec, "Случайное чтение 4K")]
+        if do_write:
+            phases += [("write", "1M", sec, "Последовательная запись"), ("randwrite", "4k", rsec, "Случайная запись 4K")]
+        total = sum(p[2] for p in phases)
+        res, done, raw = {}, 0, {}
+        for rw, bs, t, label in phases:
+            skipped, out = _timed(_fio(d["dev"], rw, bs, t, size_b), t,
+                                  lambda f, tt, b=done, w=t: progress((i + (b + f * w) / total) / n, f"{d['dev']}: {tt}"),
+                                  stop, f"{label} {d['dev']}")
+            done += t
+            res[rw] = _fio_res(out, "write" if "write" in rw else "read")
+            raw[rw] = out
+            if skipped:
+                break
+        if do_write and d["kind"] != "HDD":  # отдать SSD записанный участок обратно (TRIM) — диск снова чистый
+            run(["blkdiscard", "-f", "-o", str(WRITE_OFF), "-l", str(_write_span(size_b)), f"/dev/{d['dev']}"], 120)
+        if stop.is_set():
             return _res("disk", "Накопители", SKIP, "пропущено оператором")
-        mbps = None
-        m = re.search(r'"bw_bytes"\s*:\s*(\d+)', out)
-        if m:
-            mbps = round(int(m.group(1)) / 1e6)
-        low = {"NVMe": 1000, "SSD": 300, "HDD": 60}.get(d["kind"], 0)
+        mbps, _ = res.get("read", (None, None))
+        _, iops = res.get("randread", (None, None))
+        wmbps, _ = res.get("write", (None, None))
+        _, wiops = res.get("randwrite", (None, None))
+
+        low = _min_read(d)
         if mbps is not None and mbps < low:
-            notes.append(f"низкая скорость чтения {mbps} МБ/с (ожидается от {low})")
+            notes.append(f"низкая скорость чтения {mbps} МБ/с (для {link_text(d) or d['kind']} ожидается от {low})")
             st = _worst(st, WARN)
         if mbps is None:
-            notes.append("не удалось прочитать диск")
+            why = [l.strip() for l in (raw.get("read") or "").splitlines() if l.strip() and not l.strip().startswith(("{", "}", '"'))]
+            notes.append("не удалось прочитать диск" + (f" (fio: {why[-1][:160]})" if why else " (fio ничего не вывел)"))
             st = FAIL
-        data[d["dev"]] = {"read_mbps": mbps, "hours": s.get("hours")}
-        line = f"{d['dev']} ({d['kind']} {d['size_gb']} ГБ): SMART " + \
-               ("норма" if s.get("passed") else "—") + \
-               (f" · {s['hours']} ч наработки" if s.get("hours") is not None else "") + \
-               (f" · чтение {mbps} МБ/с" if mbps else "")
+        if do_write and wmbps is None:
+            notes.append("не удалось записать на диск")
+            st = FAIL
+        data[d["dev"]] = {"model": d["model"], "link": link_text(d), "hours": s.get("hours"), "gpt_init": gpt,
+                          "read_mbps": mbps, "rand4k_read_iops": iops,
+                          "write_tested": bool(do_write), "write_mbps": wmbps, "rand4k_write_iops": wiops}
+        head = f"{d['dev']} {d['model']} ({d['kind']} {d['size_gb']} ГБ" + \
+               (f", {link_text(d)}" if link_text(d) else "") + ")"
+        line = head + ": SMART " + ("норма" if s.get("passed") else "—") + \
+            (f" · {s['hours']} ч наработки" if s.get("hours") is not None else "") + \
+            f" · чтение {mbps or '—'} МБ/с, 4K {_iops(iops)} IOPS" + \
+            (f" · запись {wmbps or '—'} МБ/с, 4K {_iops(wiops)} IOPS" if do_write else
+             " · запись не проверялась: на диске есть данные" if not blank else "")
         lines.append(line + ("; " + "; ".join(notes) if notes else ""))
     return _res("disk", "Накопители", st, lines[0] if len(lines) == 1 else f"{len(lines)} диска проверено",
-                lines if len(lines) > 1 or st != OK else [], data)
+                lines if len(lines) > 1 else [], data)
 
 
 # ---------------------------------------------------------------- видеокарта

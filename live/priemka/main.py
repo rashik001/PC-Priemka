@@ -26,7 +26,7 @@ from util import DEMO, read, run  # noqa: E402
 VERSION = "1.1"
 C = {"bg": "#ffffff", "fg": "#1d1d1f", "mut": "#6e6e73", "ok": "#1a7f37", "fail": "#c62828",
      "warn": "#9a6700", "skip": "#8e8e93", "info": "#0a58ca", "soft": "#f2f2f5", "bar": "#0a58ca"}
-ICON = {"ok": "✔", "fail": "✘", "warn": "!", "skip": "»", "info": "i", "run": "…", "wait": "·"}
+ICON = {"ok": "✔", "fail": "✘", "warn": "✘", "skip": "–", "info": "", "run": "…", "wait": "·"}
 BAD_REASONS = {
     "display": ["Полосы или битые пиксели", "Неправильные цвета", "Мерцание", "Нет изображения на части экрана", "Другое"],
     "3d": ["Артефакты, мусор на экране", "Рывки, зависания", "Чёрный экран / вылет", "Другое"],
@@ -98,6 +98,9 @@ class App:
                   "small": f(21), "tiny": f(17), "btn": f(28, "bold"), "mono": ("DejaVu Sans Mono", max(9, int(19 * self.s)))}
         self.keys = {}
         self.root.bind_all("<Key>", self._on_key)
+        self._wheel = None
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # Windows/Mac и Linux (X11)
+            self.root.bind_all(ev, self._on_wheel)
         self.q = queue.Queue()
         self.root.after(100, self._pump)
         self.rep = None
@@ -124,9 +127,12 @@ class App:
         def runner():
             try:
                 res = work()
-            except Exception:
+                self.last_error = None
+            except Exception as ex:
                 res = None
                 traceback.print_exc()
+                # текст ошибки — на экран и в отчёт, иначе причину не узнать (журнал в /run пропадает)
+                self.last_error = (f"{type(ex).__name__}: {ex}", traceback.format_exc().splitlines()[-6:])
             self.later(lambda: done(res))
         threading.Thread(target=runner, daemon=True).start()
 
@@ -134,7 +140,7 @@ class App:
         k = (ev.keysym or "").lower()
         alias = {"kp_enter": "return", "space": "space", "escape": "escape", "kp_1": "1", "kp_2": "2",
                  "kp_3": "3", "kp_4": "4", "kp_5": "5", "kp_6": "6", "kp_7": "7", "kp_8": "8", "kp_9": "9", "cyrillic_ery": "s", "cyrillic_ze": "p",
-                 "cyrillic_ka": "r", "cyrillic_ve": "d", "cyrillic_es": "c"}
+                 "cyrillic_ka": "r", "cyrillic_ve": "d", "cyrillic_es": "c", "cyrillic_ef": "a"}
         k = alias.get(k, k)
         fn = self.keys.get(k)
         if fn:
@@ -142,6 +148,7 @@ class App:
 
     def clear(self, bgc=None):
         self.keys = {"f12": self.shell_hint}
+        self._wheel = None
         for w in self.root.winfo_children():
             w.destroy()
         self.root.configure(bg=bgc or C["bg"])
@@ -167,6 +174,49 @@ class App:
                 self.keys[k] = fn
         return row
 
+    def scroll_area(self, parent, bgc=None):
+        """Область, которая прокручивается, если не помещается: колесо мыши, ↑↓, PgUp/PgDn, Home/End,
+        полоса справа. Кнопки экрана создавать ДО неё — тогда они всегда видны внизу."""
+        bgc = bgc or parent["bg"]
+        outer = tk.Frame(parent, bg=bgc)
+        outer.pack(fill="both", expand=True, pady=(int(10 * self.s), 0))
+        cv = tk.Canvas(outer, bg=bgc, highlightthickness=0, yscrollincrement=int(36 * self.s))
+        sb = tk.Scrollbar(outer, orient="vertical", command=cv.yview, width=int(26 * self.s))
+        inner = tk.Frame(cv, bg=bgc)
+        win = cv.create_window(0, 0, window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        hint = self.label(parent, "Не помещается: прокрутка колесом мыши, стрелками ↑↓ или PgUp/PgDn",
+                          "tiny", C["mut"])
+
+        def fit(_e=None):
+            cv.configure(scrollregion=(0, 0, inner.winfo_reqwidth(), inner.winfo_reqheight()))
+            if inner.winfo_reqheight() > cv.winfo_height() > 1:
+                if not sb.winfo_ismapped():
+                    sb.pack(side="right", fill="y", before=cv)
+                    hint.pack(side="bottom", anchor="w", before=outer)
+            elif sb.winfo_ismapped():
+                sb.pack_forget()
+                hint.pack_forget()
+                cv.yview_moveto(0)
+        inner.bind("<Configure>", fit)
+        cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), fit()))
+
+        def step(n, what="units"):
+            try:
+                cv.yview_scroll(n, what)
+            except tk.TclError:
+                pass
+        self._wheel = step
+        self.keys.update({"up": lambda: step(-2), "down": lambda: step(2), "prior": lambda: step(-1, "pages"),
+                          "next": lambda: step(1, "pages"), "home": lambda: cv.yview_moveto(0),
+                          "end": lambda: cv.yview_moveto(1)})
+        return inner
+
+    def _on_wheel(self, ev):
+        if self._wheel:
+            self._wheel(-2 if (getattr(ev, "num", 0) == 4 or getattr(ev, "delta", 0) > 0) else 2)
+
     def header(self, parent, title, sub=None):
         top = tk.Frame(parent, bg=parent["bg"])
         top.pack(fill="x")
@@ -188,7 +238,25 @@ class App:
 
     def _collect(self):
         inv = hw.inventory()
+        threading.Thread(target=self._boot_diag, args=(inv,), daemon=True).start()
         return inv
+
+    @staticmethod
+    def _boot_diag(inv):
+        """Куда ушло время загрузки — в файл на флешку (чтобы ускорять дальше по фактам)."""
+        if DEMO:
+            return
+        try:
+            out = ["== systemd-analyze", run(["systemd-analyze"], 20)[1],
+                   "== самые долгие службы", "\n".join(run(["systemd-analyze", "blame"], 20)[1].splitlines()[:20]),
+                   "== критическая цепочка", run(["systemd-analyze", "critical-chain", "priemka.service"], 20)[1],
+                   "== сбор характеристик, с", " · ".join(f"{k} {v}" for k, v in (inv.get("timing") or {}).items())]
+            d = storage.flash_root()
+            if d:
+                with open(os.path.join(d, "загрузка-диагностика.txt"), "w", encoding="utf-8") as f:
+                    f.write("\n".join(out))
+        except Exception:
+            pass
 
     def after_inventory(self, inv):
         if not inv:
@@ -198,7 +266,8 @@ class App:
         acc = storage.load_batch(self.flash) if self.flash else None
         self.batch_warning = None
         if not self.flash:
-            self.batch_warning = "Папка ПРИЁМКА на флешке не найдена — отчёт НЕ будет сохранён."
+            self.batch_warning = ("Флешка недоступна на запись" + (f" ({storage.LAST_ERROR})" if storage.LAST_ERROR else "")
+                                  + " — отчёт НЕ будет сохранён. Переподключите флешку: в конце будет кнопка «Сохранить ещё раз».")
         elif acc is None or (not acc.get("error") and not acc.get("batches")):
             self.batch_warning = "Партия на флешке не задана — сверка со спецификацией не выполняется."
             acc = None
@@ -347,44 +416,72 @@ class App:
         self.buttons(fr, [("Наклеил — дальше  [Enter]", ["return", "space"], C["info"], self.show_compare)])
 
     def save(self):
+        if self.rep and not self.flash:
+            self.flash = storage.flash_root()
+            if not self.flash:
+                self.batch_warning = "Не удалось записать отчёт на флешку: " + (storage.LAST_ERROR or "флешка недоступна")
         if self.flash and self.rep:
-            try:
-                storage.save(self.flash, self.rep)
-            except Exception as ex:
-                traceback.print_exc()
-                self.batch_warning = f"Не удалось записать отчёт на флешку: {ex}"
+            for attempt in (1, 2):
+                try:
+                    storage.save(self.flash, self.rep)
+                    if (self.batch_warning or "").startswith("Не удалось записать"):
+                        self.batch_warning = None  # после перемонтирования записалось
+                    return
+                except Exception as ex:
+                    traceback.print_exc()
+                    # флешка отвалилась по USB и вернулась под другим именем — перемонтировать и повторить
+                    if attempt == 1 and storage.remount_flash():
+                        self.flash = os.path.join(storage.MNT, storage.DIR_NAME)
+                        os.makedirs(os.path.join(self.flash, storage.REPORTS), exist_ok=True)
+                        self.rep.setdefault("data", {})["flash_remounted"] = storage.now()
+                        continue
+                    usb = storage.usb_events()
+                    self.rep.setdefault("data", {})["usb_events"] = usb
+                    self.batch_warning = f"Не удалось записать отчёт на флешку: {ex}" + \
+                        (f". Ядро: {usb[-1]}" if usb else "")
 
     # ------------------------------------------------------------ 2. сверка
     def show_compare(self):
+        """Сверка пунктами: компонент → его характеристики. Отметки только ✔ / ✘."""
         rows = self.rep["compare"]
         fr = self.clear()
         bad = sum(r["status"] == "fail" for r in rows)
-        warn = sum(r["status"] == "warn" for r in rows)
-        checked = sum(r["status"] in ("ok", "fail", "warn") for r in rows)
-        sub = (f"Совпало {checked - bad - warn} из {checked}" + (f" · не совпало: {bad}" if bad else "") +
-               (f" · замечаний: {warn}" if warn else "")) if checked else "Спецификация не задана — только характеристики"
+        checked = sum(r["status"] in ("ok", "fail") for r in rows)
+        sub = (f"Совпало {checked - bad} из {checked}" + (f" · не совпало: {bad}" if bad else "")) \
+            if checked else "Спецификация не задана — показаны только характеристики"
         self.header(fr, "Сверка характеристик", sub)
-        grid = tk.Frame(fr, bg=C["bg"])
-        grid.pack(fill="both", expand=True, pady=(int(20 * self.s), 0))
-        hdr = ["", "Узел", "Параметр", "Заявлено", "По факту"]
-        widths = [3, 11, 12, 22, 34]
-        for i, h in enumerate(hdr):
-            self.label(grid, h, "tiny", C["mut"]).grid(row=0, column=i, sticky="w", padx=6)
-        font = "small" if len(rows) <= 14 else "tiny"
-        wrap = int(self.W * 0.36)
-        for j, r in enumerate(rows, 1):
-            col = C.get(r["status"], C["fg"])
-            self.label(grid, ICON.get(r["status"], ""), font, col).grid(row=j, column=0, sticky="nw", padx=6)
-            self.label(grid, r["section"], font, C["mut"]).grid(row=j, column=1, sticky="nw", padx=6)
-            self.label(grid, r["param"], font).grid(row=j, column=2, sticky="nw", padx=6)
-            self.label(grid, r["expected"], font, wrap=int(self.W * 0.22)).grid(row=j, column=3, sticky="nw", padx=6)
-            act = r["actual"] + (f"\n{r['note']}" if r.get("note") else "")
-            self.label(grid, act, font, col if r["status"] in ("fail", "warn") else C["fg"],
-                       wrap=wrap).grid(row=j, column=4, sticky="nw", padx=6)
-        for i, wdt in enumerate(widths):
-            grid.columnconfigure(i, minsize=int(wdt * 14 * self.s))
+        # кнопки — первыми и внизу: всегда видны, сколько бы ни было строк
         self.buttons(fr, [("Дальше — тесты  [Enter]", ["return", "space"], C["info"], self.start_tests),
                           ("Без тестов — к итогу  [F]", ["f"], C["skip"], self.finish)])
+        grid = self.scroll_area(fr)
+        sections = []
+        for r in rows:
+            if not sections or sections[-1][0] != r["section"]:
+                sections.append((r["section"], []))
+            sections[-1][1].append(r)
+        font, pad = "small", int(3 * self.s)
+        for i, h in enumerate(["", "", "Заявлено", "По факту"]):
+            self.label(grid, h, "tiny", C["mut"]).grid(row=0, column=i + 1, sticky="w", padx=6)
+        j = 1
+        for name, items in sections:
+            st = "fail" if any(r["status"] == "fail" for r in items) else \
+                ("ok" if any(r["status"] == "ok" for r in items) else "")
+            self.label(grid, ICON.get(st, ""), font, C.get(st)).grid(row=j, column=0, sticky="nw", padx=4,
+                                                                     pady=(pad * 3, 0))
+            self.label(grid, name, "text").grid(row=j, column=1, columnspan=4, sticky="w", pady=(pad * 3, 0))
+            j += 1
+            for r in items:
+                s = r["status"] if r["status"] in ("ok", "fail") else ""
+                col = C.get(s, C["fg"])
+                self.label(grid, ICON.get(s, ""), font, col).grid(row=j, column=1, sticky="nw", padx=(30, 4))
+                self.label(grid, r["param"], font, C["mut"]).grid(row=j, column=2, sticky="nw", padx=6)
+                self.label(grid, r["expected"], font, wrap=int(self.W * 0.2)).grid(row=j, column=3, sticky="nw", padx=6)
+                act = r["actual"] + (f"  — {r['note']}" if r.get("note") else "")
+                self.label(grid, act, font, col if s == "fail" else C["fg"],
+                           wrap=int(self.W * 0.42)).grid(row=j, column=4, sticky="nw", padx=6)
+                j += 1
+        for i, wdt in enumerate([3, 4, 12, 22, 40]):
+            grid.columnconfigure(i, minsize=int(wdt * 14 * self.s))
 
     # ------------------------------------------------------------ 3. автотесты
     def start_tests(self):
@@ -402,7 +499,26 @@ class App:
             plan.append(("gpu", "Видеокарта", lambda p, s: tests.test_gpu(cfg, p, s, self.inv)))
         self.plan = plan
         self.rep["tests"] = []
+        self.skipping_all = False
         self.run_test(0)
+
+    MANUAL = (("display", "Монитор и видеовыход"), ("3d", "3D-графика"), ("sound", "Звук"))
+
+    def skip_rest(self):
+        """«Пропустить все тесты»: всё, что ещё не пройдено (авто и ручное), — «пропущено», и сразу к итогу."""
+        sk = lambda k, t: {"key": k, "title": t, "status": "skip", "summary": "пропущено оператором",
+                           "details": [], "data": {}}
+        done = {x["key"] for x in self.rep.get("tests", []) + self.rep.get("manual", [])}
+        for k, t, _f in getattr(self, "plan", []):
+            if k not in done:
+                self.rep["tests"].append(sk(k, t))
+        self.rep.setdefault("manual", [])
+        cfg = getattr(self, "cfg", {})
+        for k, t in self.MANUAL:
+            if k not in done and cfg.get(k, k != "sound"):
+                self.rep["manual"].append(sk(k, t))
+        self.manual_plan = []
+        self.finish()
 
     def run_test(self, i):
         if i >= len(self.plan):
@@ -431,7 +547,12 @@ class App:
         def skip():
             stop.set()
             status.config(text="пропускаю…")
-        self.buttons(fr, [("Пропустить  [S]", ["s"], C["skip"], skip)])
+        def skip_all():
+            self.skipping_all = True
+            stop.set()
+            status.config(text="пропускаю все тесты…")
+        self.buttons(fr, [("Пропустить этот  [S]", ["s"], C["skip"], skip),
+                          ("Пропустить все тесты  [A]", ["a"], C["skip"], skip_all)])
 
         def progress(frac, text):
             def upd():
@@ -446,10 +567,13 @@ class App:
 
         def done(res):
             if not res:
-                res = {"key": key, "title": title, "status": "fail", "summary": "тест завершился с ошибкой программы",
-                       "details": [], "data": {}}
+                err, tb = getattr(self, "last_error", None) or ("неизвестная ошибка", [])
+                res = {"key": key, "title": title, "status": "fail",
+                       "summary": f"тест завершился с ошибкой программы: {err}", "details": tb, "data": {}}
             self.rep["tests"].append(res)
             self.save()
+            if self.skipping_all:
+                return self.skip_rest()
             self.run_test(i + 1)
         self.bg(lambda: fn(progress, stop), done)
 
@@ -487,6 +611,7 @@ class App:
             ("✔ Всё хорошо  [Enter]", ["return", "1"], C["ok"], lambda: rec("ok", "оператор: всё хорошо")),
             ("✘ Плохо  [2]", ["2"], C["fail"], lambda: self.ask_reason(key, title, rec)),
             ("» Пропустить  [S]", ["s"], C["skip"], lambda: rec("skip", "пропущено оператором")),
+            ("Пропустить все  [A]", ["a"], C["skip"], self.skip_rest),
             ("↺ Ещё раз  [R]", ["r"], C["info"], lambda: self.repeat_manual(key)),
         ])
 
@@ -535,7 +660,7 @@ class App:
                     cv.create_rectangle(x0, 2 * h / 3, x1, h, fill=f"#00{v:02x}{v:02x}", width=0)
             tc = "#000" if col in ("#ffffff", "#00ff00") else "#888"
             cv.create_text(20, h - 20, anchor="sw", fill=tc, font=self.F["tiny"],
-                           text=f"{idx[0] + 1}/{len(colors)} {name} — пробел или клик: дальше · S: пропустить проверку")
+                           text=f"{idx[0] + 1}/{len(colors)} {name} — пробел или клик: дальше · S: пропустить проверку · A: пропустить все")
 
             def nxt(*_):
                 idx[0] += 1
@@ -544,7 +669,8 @@ class App:
             self.keys = {"space": nxt, "return": nxt, "right": nxt,
                          "s": lambda: (self.rep["manual"].append(
                              {"key": "display", "title": "Монитор и видеовыход", "status": "skip",
-                              "summary": "пропущено оператором", "details": [], "data": {}}), self.manual_next())}
+                              "summary": "пропущено оператором", "details": [], "data": {}}), self.manual_next()),
+                         "a": self.skip_rest}
         show()
 
     def check_3d(self):
@@ -563,15 +689,22 @@ class App:
             self.bg(self._run_glmark, after)
 
         def after(res):
-            score, err = res or (None, "не запустилось")
-            hint = (f"Результат теста: {score} баллов." if score else "") + (f"  Ошибка: {err}" if err else "")
+            score, err, gpu = (list(res or (None, "не запустилось")) + [""])[:3]
+            hint = (f"Результат: {score} баллов ≈ средние кадры/с по 9 сценам на этом мониторе"
+                    f"{' · рисовала ' + gpu if gpu else ''}. Сравнивайте с другими ПК партии: "
+                    "у одинаковых ПК баллы близки." if score else "") + (f"  Ошибка: {err}" if err else "")
+            disc = [g["name"] for g in self.inv["gpus"] if not g["integrated"]]
+            if gpu and disc and not any(k in gpu.lower() for k in ("nvidia", "geforce", "rtx", "radeon rx", "arc")):
+                hint += f"\n⚠ Рисовала не видеокарта {disc[0]}, а {gpu}: монитор подключён к разъёму на материнской плате?"
             self.ask("3d", "3D-графика", "3D-анимация шла плавно и без артефактов?", hint or None)
             if score:
                 self.rep.setdefault("data", {})["glmark2"] = score
+                self.rep["data"]["glmark2_renderer"] = gpu
         self.buttons(fr, [("Запустить  [Enter]", ["return", "space"], C["info"], go),
                           ("» Пропустить  [S]", ["s"], C["skip"], lambda: (self.rep["manual"].append(
                               {"key": "3d", "title": "3D-графика", "status": "skip", "summary": "пропущено оператором",
-                               "details": [], "data": {}}), self.manual_next()))])
+                               "details": [], "data": {}}), self.manual_next())),
+                          ("Пропустить все  [A]", ["a"], C["skip"], self.skip_rest)])
 
     def _demo_3d(self, done, seconds=10):
         import math
@@ -622,8 +755,10 @@ class App:
         code, out = run(cmd, timeout=180)
         import re
         m = re.search(r"glmark2 Score:\s*(\d+)", out)
+        r = re.search(r"GL_RENDERER:\s*(.+)", out)
+        gpu = re.sub(r"/PCIe/SSE2|\(.*?\)", "", r.group(1)).strip() if r else ""
         if m:
-            return int(m.group(1)), None
+            return int(m.group(1)), None, gpu
         return None, (out.strip().splitlines() or ["код " + str(code)])[-1][:160]
 
     def check_sound(self):
@@ -642,7 +777,8 @@ class App:
         self.buttons(fr, [("Воспроизвести  [Enter]", ["return", "space"], C["info"], go),
                           ("» Пропустить  [S]", ["s"], C["skip"], lambda: (self.rep["manual"].append(
                               {"key": "sound", "title": "Звук", "status": "skip", "summary": "пропущено оператором",
-                               "details": [], "data": {}}), self.manual_next()))])
+                               "details": [], "data": {}}), self.manual_next())),
+                          ("Пропустить все  [A]", ["a"], C["skip"], self.skip_rest)])
 
     # ------------------------------------------------------------ 5. итог
     def verdict(self):
@@ -660,38 +796,100 @@ class App:
             codes.append("skip")
             probs.append("тесты работоспособности не проводились")
         code = "fail" if "fail" in codes else ("warn" if codes else "ok")
+        if self.rep.get("operator_note"):  # комментарий не меняет вердикт, но виден в сводке и акте
+            probs.append("Комментарий оператора: " + self.rep["operator_note"])
         self.rep["verdict_code"] = code
         self.rep["verdict"] = {"ok": "ГОДЕН", "warn": "ГОДЕН С ЗАМЕЧАНИЯМИ", "fail": "НЕ ГОДЕН"}[code]
         self.rep["problems"] = probs
 
+    def verdict_rows(self):
+        """Итог таблицей: (отметка, что проверяли, результат). Сначала сверка по компонентам, потом тесты."""
+        out, sections = [], {}
+        for r in self.rep["compare"]:
+            sections.setdefault(r["section"], []).append(r)
+        for name, items in sections.items():
+            bad = [r for r in items if r["status"] == "fail"]
+            if bad:
+                txt = "; ".join(f"{r['param'].lower()}: заявлено {r['expected']}, по факту {r['actual']}"
+                                + (f" ({r['note']})" if r.get("note") else "") for r in bad)
+                out.append(("fail", f"Сверка: {name.lower()}", txt))
+            elif any(r["status"] == "ok" for r in items):
+                out.append(("ok", f"Сверка: {name.lower()}", "совпадает"))
+        for t in self.rep["tests"] + self.rep["manual"]:
+            det = [d for d in t.get("details") or [] if d and d != t["summary"]]
+            out.append((t["status"], t["title"], t["summary"] + ("\n" + "\n".join(det) if det else "")))
+        if not self.rep["tests"] and not self.rep["manual"]:
+            out.append(("skip", "Тесты", "не проводились"))
+        if self.rep.get("operator_note"):
+            out.append(("note", "Комментарий", self.rep["operator_note"]))
+        return out
+
     def finish(self):
         self.rep["finished"] = storage.now()
         self.verdict()
+        self.rep.setdefault("data", {})["usb_events"] = storage.usb_events()  # сбои USB за сеанс — в отчёт
         self.save()
+        self._save_log()
         code = self.rep["verdict_code"]
         col = {"ok": C["ok"], "warn": C["warn"], "fail": C["fail"]}[code]
         fr = self.clear(col)
         top = tk.Frame(fr, bg=col)
         top.pack(fill="x")
-        self.label(top, f"№{self.rep['number']:02d}", "huge", "#fff").pack(side="left")
+        self.label(top, f"№{self.rep['number']:02d}", "big", "#fff").pack(side="left")
         self.label(top, self.rep["verdict"], "big", "#fff").pack(side="left", padx=40)
-        box = tk.Frame(fr, bg=col)
-        box.pack(fill="both", expand=True, pady=10)
-        for p in self.rep["problems"][:9]:
-            self.label(box, "• " + p, "small", "#fff").pack(anchor="w", pady=2)
-        if len(self.rep["problems"]) > 9:
-            self.label(box, f"… и ещё {len(self.rep['problems']) - 9} — см. отчёт", "small", "#fff").pack(anchor="w")
-        if not self.rep["problems"]:
-            self.label(box, "Характеристики совпадают, все проверки пройдены.", "text", "#fff").pack(anchor="w")
+        ok_saved = bool(self.flash) and not (self.batch_warning or "").startswith(("Не удалось", "Флешка недоступна"))
         saved = (f"Отчёт сохранён на флешку: ПРИЁМКА/отчёты/{storage.report_base(self.rep)}.html"
-                 if self.flash and not (self.batch_warning or "").startswith("Не удалось") else
-                 "⚠ ОТЧЁТ НЕ СОХРАНЁН: " + (self.batch_warning or "флешка недоступна") + " — сфотографируйте экран.")
-        self.label(fr, saved, "small", "#fff", bgc=col).pack(anchor="w", pady=(10, 0))
-        self.label(fr, "Выключите ПК кнопкой ниже, вставьте флешку в следующий компьютер.", "small", "#fff",
-                   bgc=col).pack(anchor="w")
-        self.buttons(fr, [("Выключить  [P]", ["p", "return"], "#222", self.poweroff),
-                          ("Комментарий  [C]", ["c"], "#444", self.comment),
-                          ("Перезагрузить  [R]", ["r"], "#444", self.reboot)])
+                 if ok_saved else
+                 "ОТЧЁТ НЕ СОХРАНЁН: " + (self.batch_warning or "флешка недоступна") +
+                 " — выньте и снова вставьте флешку (лучше в другой порт), подождите 5 секунд и нажмите S.")
+        # кнопки и подпись — первыми и внизу, таблица над ними прокручивается
+        btns = [("Выключить  [P]", ["p", "return"], "#222", self.poweroff),
+                ("Комментарий  [C]", ["c"], "#444", self.comment),
+                ("Перезагрузить  [R]", ["r"], "#444", self.reboot)]
+        if not ok_saved:
+            btns.insert(0, ("Сохранить ещё раз  [S]", ["s"], "#b00", self.save_again))
+        self.buttons(fr, btns)
+        self.label(fr, saved + "   Выключите ПК кнопкой ниже, вставьте флешку в следующий компьютер.",
+                   "tiny", "#fff", bgc=col, wrap=int(self.W * 0.9)).pack(side="bottom", anchor="w", pady=(8, 0))
+        card = tk.Frame(fr, bg=C["bg"], padx=int(16 * self.s), pady=int(10 * self.s))
+        card.pack(fill="both", expand=True, pady=(int(12 * self.s), 0))
+        tbl = self.scroll_area(card)
+        rows = self.verdict_rows()
+        font = "small"
+        for i, h in enumerate(["", "Проверка", "Результат"]):
+            self.label(tbl, h, "tiny", C["mut"]).grid(row=0, column=i, sticky="w", padx=6)
+        for j, (st, what, txt) in enumerate(rows, 1):
+            s = "ok" if st == "ok" else ("fail" if st in ("fail", "warn") else "skip" if st == "skip" else "")
+            fg = C["ok"] if s == "ok" else (C["fail"] if st == "fail" else C["warn"] if st == "warn" else C["mut"])
+            if st == "note":
+                fg = C["info"]
+            zebra = C["bg"] if j % 2 else "#f5f5f7"
+            self.label(tbl, ICON.get(s, ""), font, fg, zebra).grid(row=j, column=0, sticky="nsew", padx=1, ipadx=6)
+            self.label(tbl, what, font, C["fg"], zebra).grid(row=j, column=1, sticky="nsew", padx=1, ipadx=6, ipady=2)
+            self.label(tbl, txt, font, fg if s == "fail" or st == "note" else C["fg"], zebra,
+                       wrap=int(self.W * 0.64)).grid(row=j, column=2, sticky="nsew", padx=1, ipadx=6, ipady=2)
+        tbl.columnconfigure(1, minsize=int(220 * self.s))
+        tbl.columnconfigure(2, weight=1)
+
+    def save_again(self):
+        """Флешку переподключили — найти её заново и записать отчёт, показать итог снова."""
+        self.batch_warning = None
+        self.flash = storage.flash_root()
+        self.finish()
+
+    def _save_log(self):
+        """Журнал программы (/run/priemka.log, живёт только в памяти) — на флешку рядом с отчётами."""
+        if DEMO or not self.flash:
+            return
+        try:
+            d = os.path.join(self.flash, "журналы")
+            os.makedirs(d, exist_ok=True)
+            with open("/run/priemka.log", encoding="utf-8", errors="replace") as f:
+                log = f.read()[-200000:]
+            with open(os.path.join(d, storage.report_base(self.rep) + ".log"), "w", encoding="utf-8") as f:
+                f.write(log)
+        except Exception:
+            traceback.print_exc()
 
     def comment(self):
         fr = self.clear()

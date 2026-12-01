@@ -1,0 +1,16 @@
+#!/bin/sh
+# Ускорение загрузки: initrd без драйверов и прошивок видеокарт.
+# Они нужны только системе (X, тест 3D), а не для поиска флешки; ядро подгрузит их из squashfs через udev.
+# GRUB читает initrd с флешки медленно (драйвером UEFI), поэтому каждый мегабайт здесь — время загрузки.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+[ -n "${DESTDIR}" ] || exit 0
+for d in "${DESTDIR}"/lib/modules/*/kernel/drivers/gpu "${DESTDIR}"/usr/lib/modules/*/kernel/drivers/gpu; do rm -rf "$d"; done
+find "${DESTDIR}" -path "*/modules/*" \( -name "nvidia*.ko*" -o -name "amdgpu.ko*" -o -name "radeon.ko*" -o -name "nouveau.ko*" -o -name "i915.ko*" -o -name "xe.ko*" \) -delete 2>/dev/null
+for f in nvidia amdgpu radeon i915 xe amd amdtee; do rm -rf "${DESTDIR}/lib/firmware/$f" "${DESTDIR}/usr/lib/firmware/$f"; done
+# сетевые драйверы и прошивки нужны только для загрузки по сети (NFS) — мы грузимся с флешки
+for d in "${DESTDIR}"/lib/modules/*/kernel/drivers/net "${DESTDIR}"/usr/lib/modules/*/kernel/drivers/net          "${DESTDIR}"/lib/modules/*/kernel/drivers/infiniband "${DESTDIR}"/usr/lib/modules/*/kernel/drivers/infiniband; do rm -rf "$d"; done
+for f in mellanox liquidio netronome qed bnx2x cxgb4 LENOVO intel/ish; do rm -rf "${DESTDIR}/lib/firmware/$f" "${DESTDIR}/usr/lib/firmware/$f"; done
+exit 0

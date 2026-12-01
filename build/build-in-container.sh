@@ -8,7 +8,7 @@ CACHE=/cache
 R=$CACHE/rootfs
 OUT=/work/out
 NV=615
-MIRROR=http://archive.ubuntu.com/ubuntu
+MIRROR=${MIRROR:-http://mirror.truenetwork.ru/ubuntu}  # archive.ubuntu.com из сети заказчика недоступен
 SUITE=resolute
 
 in_chroot() { chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 "$@"; }
@@ -45,6 +45,8 @@ EOF
   cat > "$R/etc/apt/apt.conf.d/99priemka" <<'EOF'
 APT::Install-Recommends "false";
 APT::Install-Suggests "false";
+Acquire::http::Timeout "20";
+Acquire::Retries "8";
 EOF
   cat > "$R/etc/dpkg/dpkg.cfg.d/99nodoc" <<'EOF'
 path-exclude=/usr/share/doc/*
@@ -65,7 +67,7 @@ EOF
   in_chroot dpkg --configure -a || true
   in_chroot apt-get install -y \
     zstd linux-image-generic linux-firmware casper initramfs-tools systemd-sysv udev kmod dbus \
-    iproute2 ethtool pciutils pci.ids usbutils dmidecode lshw smartmontools nvme-cli hdparm \
+    iproute2 ethtool pciutils pci.ids usbutils dmidecode lshw smartmontools nvme-cli hdparm fdisk i2c-tools \
     fio stress-ng lm-sensors util-linux tzdata systemd-timesyncd systemd-resolved procps psmisc kbd console-setup locales \
     xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth \
     python3 python3-tk fonts-dejavu-core \
@@ -88,6 +90,11 @@ stage_image() {
   rm -rf "$R/opt/priemka"; mkdir -p "$R/opt/priemka"
   cp -r /work/live/priemka/. "$R/opt/priemka/"
   cp -r /work/live/rootfs/. "$R/"
+  # файлы правились на Windows — убрать CR, иначе sh-скрипты и хуки не запустятся
+  find "$R/opt/priemka" "$R/etc/initramfs-tools" "$R/etc/systemd/system" "$R/etc/modprobe.d" "$R/etc/systemd/network" \
+       -type f -exec sed -i 's/\r$//' {} +
+  chmod +x "$R/etc/initramfs-tools/hooks/"* "$R/opt/priemka/"*.sh
+  rm -rf "$R/opt/priemka/__pycache__"
   if [ ! -x "$R/opt/memtest_vulkan/memtest_vulkan" ]; then
     mkdir -p "$R/opt/memtest_vulkan"
     curl -fsSL https://github.com/GpuZelenograd/memtest_vulkan/releases/download/v0.5.0/memtest_vulkan-v0.5.0_DesktopLinux_X86_64.tar.xz \
@@ -115,6 +122,33 @@ stage_image() {
   # проверка: правка casper должна попасть в initrd
   in_chroot bash -c "rm -rf /tmp/u && unmkinitramfs /boot/initrd.img-$KV /tmp/u && grep -q shortname=mixed /tmp/u/scripts/casper && rm -rf /tmp/u" \
     || { echo "ОШИБКА: initrd без правки casper"; exit 1; }
+  # Ускорение загрузки: выкинуть из initrd то, что не нужно для поиска флешки (сетевые и видео-драйверы,
+  # прошивки к ним). Хуки initramfs-tools тут не помогают — модули копируются уже после хуков, поэтому
+  # распаковываем готовый initrd, чистим, пересчитываем зависимости модулей и пакуем обратно.
+  # (в системе нет cpio — пакуем своим build/repack_initrd.py; проверено распаковкой: состав совпадает)
+  rm -rf "$R/tmp/ird"; mkdir -p "$R/tmp/ird"
+  in_chroot unmkinitramfs "/boot/initrd.img-$KV" /tmp/ird
+  M=main; [ -d "$R/tmp/ird/main" ] || M=.
+  MB="$R/tmp/ird/$M"
+  for d in net infiniband gpu media sound bluetooth; do rm -rf "$MB/usr/lib/modules/$KV/kernel/drivers/$d"; done
+  rm -rf "$MB/usr/lib/modules/$KV/kernel/sound"
+  # прошивки: только сетевых карт и видеокарт (прошивки USB-контроллеров, напр. Renesas, оставить — без них флешку не найти)
+  for f in mellanox liquidio netronome qed qlogic bnx2 bnx2x cxgb4 mrvl ti-connectivity intel/ice intel/ish LENOVO \
+           nvidia amdgpu radeon i915 xe; do rm -rf "$MB/usr/lib/firmware/$f" "$MB/lib/firmware/$f"; done
+  in_chroot depmod -b "/tmp/ird/$M/usr" "$KV"
+  python3 /work/build/repack_initrd.py "$R/tmp/ird" "$R/tmp/initrd.new"
+  rm -rf "$R/tmp/ird"
+  # проверка до замены: новый initrd распаковывается, в нём правка casper и микрокод
+  rm -rf "$R/tmp/u"; mkdir -p "$R/tmp/u"
+  in_chroot unmkinitramfs /tmp/initrd.new /tmp/u
+  grep -rq shortname=mixed "$R/tmp/u" --include=casper && [ -e "$R/tmp/u/init" -o -e "$R/tmp/u/main/init" ] \
+    || { echo "ОШИБКА: initrd после чистки повреждён"; exit 1; }
+  rm -rf "$R/tmp/u"
+  mv "$R/tmp/initrd.new" "$R/boot/initrd.img-$KV"
+  # что занимает место в initrd — для дальнейшего ускорения загрузки
+  in_chroot bash -c "rm -rf /tmp/u && unmkinitramfs /boot/initrd.img-$KV /tmp/u && du -ah /tmp/u | sort -rh | head -40; rm -rf /tmp/u" \
+    > "$OUT/initrd-top.txt" 2>&1 || true
+  echo "initrd: $(du -h "$R/boot/initrd.img-$KV" | cut -f1)"
   umount_chroot
 
   KVER=$(ls "$R/boot" | sed -n 's/^vmlinuz-//p' | sort -V | tail -1)
@@ -139,7 +173,7 @@ stage_image() {
   cp "$SHIM" "$U/EFI/BOOT/BOOTX64.EFI"
   cp "$EB/x/usr/lib/shim/mmx64.efi" "$U/EFI/BOOT/mmx64.efi" 2>/dev/null || true
   cp "$EB/x/usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed" "$U/EFI/BOOT/grubx64.efi"
-  cp /work/live/grub.cfg "$U/boot/grub/grub.cfg"
+  sed 's/\r$//' /work/live/grub.cfg > "$U/boot/grub/grub.cfg"
   cp /work/kit/batch.example.json "$U/ПРИЁМКА/партия.json"
   cp /work/kit/Программа\ приёмки.html "$U/ПРИЁМКА/" 2>/dev/null || true
   cp /work/kit/README-флешка.txt "$U/ПРИЁМКА/Прочитай.txt" 2>/dev/null || true

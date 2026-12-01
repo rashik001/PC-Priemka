@@ -4,25 +4,112 @@ import glob
 import json
 import os
 import re
+import threading
 
 import report
-from util import DEMO, HERE, run
+from util import DEMO, HERE, read, run
 
 DIR_NAME = "ПРИЁМКА"
 REPORTS = "отчёты"
+MNT = "/run/priemka-flash"
+
+
+_LOCK = threading.RLock()  # проверка/перемонтирование — из одного потока за раз
+LAST_ERROR = ""  # почему флешка недоступна на запись — показывается оператору
+
+
+def _mounts_of(dev):
+    code, out = run(["findmnt", "-rno", "TARGET", "-S", dev], 10)
+    return [l for l in out.splitlines() if l.strip()]
+
+
+def remount_flash():
+    with _LOCK:
+        return _remount_flash()
+
+
+def _remount_flash():
+    """Флешка отвалилась по USB и вернулась (сброс порта, питание ноутбука) или смонтирована только
+    на чтение — смонтировать заново по метке на запись."""
+    global LAST_ERROR
+    if DEMO:
+        return False
+    run(["umount", "-l", MNT], 10)
+    run(["blkid", "-g"], 10)  # выкинуть из кэша blkid пропавшие устройства
+    code, dev = run(["blkid", "-c", "/dev/null", "-L", "PRIEMKA"], 10)
+    dev = dev.strip().splitlines()[0] if dev.strip() else ""
+    if code != 0 or not dev:
+        LAST_ERROR = "флешка с меткой PRIEMKA не видна системе (отвалилась по USB?)"
+        return False
+    os.makedirs(MNT, exist_ok=True)
+    # если это же устройство ещё смонтировано (только чтение, /cdrom) — сначала перевести его на запись,
+    # иначе второе монтирование на запись ядро не даст
+    for t in _mounts_of(dev):
+        run(["mount", "-o", "remount,rw", t], 10)
+    code, out = run(["mount", "-t", "vfat", "-o", "rw,utf8,shortname=mixed,flush", dev, MNT], 20)
+    if code != 0:
+        LAST_ERROR = f"не удалось подключить флешку {dev}: {out.strip()[:160]}"
+        return False
+    ok = _writable(os.path.join(MNT, DIR_NAME))
+    if ok:
+        LAST_ERROR = ""
+    return ok
+
+
+def _writable(d):
+    """Проверка записью: смонтировано «на запись» ещё не значит, что запись пройдёт."""
+    global LAST_ERROR
+    if not os.path.isdir(d):
+        LAST_ERROR = f"нет папки {DIR_NAME} на флешке"
+        return False
+    p = os.path.join(d, ".проверка-записи")
+    try:
+        with open(p, "w") as f:
+            f.write("ok")
+            f.flush()
+            os.fsync(f.fileno())
+        os.remove(p)
+        return True
+    except OSError as e:
+        LAST_ERROR = f"флешка не принимает запись: {e.strerror or e}"
+        return False
+
+
+def usb_events():
+    """Сообщения ядра о USB-накопителях и ошибках чтения — почему пропала флешка."""
+    if DEMO:
+        return []
+    code, out = run("journalctl -k -b --no-pager -o short-monotonic 2>/dev/null | grep -iE "
+                    "'usb .*disconnect|reset .*usb|i/o error|offline device|squashfs error|"
+                    "xhci.*(error|died|halt)|device descriptor read|unable to enumerate' | tail -8", 20)
+    return [l.strip()[:220] for l in out.splitlines() if l.strip()]
 
 
 def flash_root():
     """Папка ПРИЁМКА на флешке (смонтированной на запись)."""
+    with _LOCK:
+        return _flash_root()
+
+
+def _flash_root():
     if DEMO:
         p = os.environ.get("PRIEMKA_FLASH") or os.path.join(HERE, "..", "..", "out", "demo-flash")
         os.makedirs(os.path.join(p, DIR_NAME, REPORTS), exist_ok=True)
         return os.path.join(p, DIR_NAME)
-    for base in ("/run/priemka-flash", "/cdrom"):
-        d = os.path.join(base, DIR_NAME)
-        if os.path.isdir(d):
-            os.makedirs(os.path.join(d, REPORTS), exist_ok=True)
-            return d
+    # отчёты — только на настоящую флешку (vfat), и только если запись реально проходит. Если там копия
+    # в памяти (загрузка «toram»), флешка отвалилась или смонтирована только на чтение — подключить заново
+    toram = "toram" in read("/proc/cmdline").split()
+    d = os.path.join(MNT, DIR_NAME)
+    if run(["findmnt", "-no", "FSTYPE", MNT], 10)[1].strip() == "vfat" and _writable(d):
+        os.makedirs(os.path.join(d, REPORTS), exist_ok=True)
+        return d
+    if remount_flash():
+        os.makedirs(os.path.join(d, REPORTS), exist_ok=True)
+        return d
+    if not toram and _writable(os.path.join("/cdrom", DIR_NAME)):
+        d = os.path.join("/cdrom", DIR_NAME)
+        os.makedirs(os.path.join(d, REPORTS), exist_ok=True)
+        return d
     return None
 
 

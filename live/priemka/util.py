@@ -23,9 +23,9 @@ def is_junk(v):
 def run(cmd, timeout=30, check=False):
     """Запустить команду, вернуть (код, stdout). Никогда не бросает исключение по таймауту."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           shell=isinstance(cmd, str))
-        return p.returncode, p.stdout + ("" if p.returncode == 0 else p.stderr)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8",
+                           errors="replace", shell=isinstance(cmd, str))
+        return p.returncode, (p.stdout or "") + ("" if p.returncode == 0 else (p.stderr or ""))
     except FileNotFoundError:
         return 127, ""
     except subprocess.TimeoutExpired as e:
@@ -56,3 +56,26 @@ def num(s, default=None):
 
 def gb(bytes_):
     return round(bytes_ / 1e9) if bytes_ else 0
+
+
+def pcie_text(l):
+    """{'gen': 4, 'width': 4, ...} -> 'PCIe 4.0 x4'."""
+    if not l or not l.get("gen"):
+        return ""
+    s = f"PCIe {l['gen']}.0 x{l.get('width') or '?'}"
+    if l.get("gen_max") and (l["gen_max"], l.get("width_max")) != (l["gen"], l.get("width")):
+        s += f" (умеет {l['gen_max']}.0 x{l.get('width_max') or '?'})"
+    if l.get("slot_gen") and l.get("gen_max") and l["slot_gen"] < l["gen_max"]:
+        s += f", слот PCIe {l['slot_gen']}.0"
+    return s
+
+
+def link_text(d):
+    """Интерфейс диска: 'PCIe 4.0 x4' или 'SATA 6.0 Гбит/с'."""
+    if d.get("pcie"):
+        return pcie_text(d["pcie"])
+    s = d.get("sata") or {}
+    if not s.get("current"):
+        return ""
+    g = lambda v: v.replace("Gb/s", "Гбит/с")
+    return "SATA " + g(s["current"]) + (f" (умеет {g(s['max'])})" if s.get("max") and s["max"] != s["current"] else "")

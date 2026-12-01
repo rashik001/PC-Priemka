@@ -27,7 +27,7 @@ button.b:disabled{opacity:.45;cursor:default}
 label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut);min-width:120px}
 label.f.w{flex:1;min-width:240px}
 input,select,textarea{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
-input[type=number]{width:100px}
+input[type=number]{width:100px}input[readonly]{background:var(--soft);color:var(--fg)}
 table{border-collapse:collapse;width:100%}
 td,th{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-size:12px;color:var(--mut);font-weight:600}
@@ -108,7 +108,7 @@ a{color:var(--acc);cursor:pointer}
   </div>
   <div class="card hide" id="batchForm">
     <h2 id="formTitle">Новая партия — что должно быть в компьютерах</h2>
-    <p class="mut small">Заполните по спецификации из контракта. Пустые поля не проверяются. Модели можно выбрать из списка или вписать свои.</p>
+    <p class="mut small">Заполните по спецификации из контракта. Пустые поля не проверяются. Процессор выбирается только из справочника — ядра, потоки и кеш подставятся сами. Остальные модели можно выбрать из списка или вписать свои.</p>
     <div class="row">
       <label class="f w">Название партии<input id="bName" placeholder="Например: Бухгалтерия, ноябрь 2026"></label>
       <label class="f">Сколько ПК<input id="bCount" type="number" min="1" value="10"></label>
@@ -117,10 +117,12 @@ a{color:var(--acc);cursor:pointer}
 
     <h3>Процессор</h3>
     <div class="row">
-      <label class="f w">Модель<input id="cpuModel" list="cpuList" placeholder="Intel Core i5-14400F"></label>
-      <label class="f">Ядер<input id="cpuCores" type="number" min="0"></label>
-      <label class="f">Потоков<input id="cpuThreads" type="number" min="0"></label>
+      <label class="f">Поиск<input id="cpuFind" type="search" placeholder="10400, 5600G, Ultra…"></label>
+      <label class="f w">Модель<select id="cpuModel"></select></label>
+      <label class="f">Ядер<input id="cpuCores" type="number" readonly tabindex="-1"></label>
+      <label class="f">Потоков<input id="cpuThreads" type="number" readonly tabindex="-1"></label>
     </div>
+    <div id="cpuInfo" class="small mut" style="margin-top:6px"></div>
 
     <h3>Оперативная память</h3>
     <div class="row">
@@ -128,13 +130,14 @@ a{color:var(--acc);cursor:pointer}
       <label class="f">Тип<select id="ramType"><option value="">—</option><option>DDR4</option><option>DDR5</option><option>DDR3</option></select></label>
       <label class="f">Частота, МТ/с<input id="ramSpeed" type="number" list="ramSpeeds" min="0"></label>
       <label class="f">Планок<input id="ramModules" type="number" min="0"></label>
-      <label class="f w">Производитель<input id="ramVendor" list="ramVendors"></label>
+      <label class="f w">Модель / производитель<input id="ramVendor" list="ramVendors"></label>
     </div>
 
     <h3>Видеокарта</h3>
     <div class="row">
       <label class="f w">Модель (пусто — встроенная графика)<input id="gpuModel" list="gpuList" placeholder="NVIDIA GeForce RTX 5060"></label>
       <label class="f">Видеопамять, ГБ<input id="gpuVram" type="number" min="0"></label>
+      <label class="f">Тип памяти<select id="gpuMem"><option value="">—</option><option>GDDR5</option><option>GDDR6</option><option>GDDR6X</option><option>GDDR7</option></select></label>
     </div>
 
     <h3>Накопители</h3>
@@ -144,7 +147,9 @@ a{color:var(--acc);cursor:pointer}
     <h3>Прочее</h3>
     <div class="row">
       <label class="f w">Материнская плата (необязательно)<input id="board" placeholder="ASUS PRIME B760M-A"></label>
+      <label class="f"><span><input type="checkbox" id="lan"> Ethernet обязателен</span></label>
       <label class="f"><span><input type="checkbox" id="wifi"> Wi-Fi обязателен</span></label>
+      <label class="f"><span><input type="checkbox" id="optical"> DVD-привод обязателен</span></label>
     </div>
 
     <h3>Тесты</h3>
@@ -157,6 +162,12 @@ a{color:var(--acc);cursor:pointer}
       <label class="f"><span><input type="checkbox" id="t3d" checked> 3D-анимация</span></label>
       <label class="f"><span><input type="checkbox" id="tSound"> Звук</span></label>
     </div>
+    <div class="row" style="margin-top:8px">
+      <label class="f"><span><input type="checkbox" id="tWrite" checked> Тест записи на диск</span></label>
+      <label class="f"><span><input type="checkbox" id="tGpt"> Разметить пустые диски в GPT</span></label>
+    </div>
+    <p class="mut small">Запись и разметка — только на полностью чистых дисках (нет разделов, начало и конец диска пустые).
+      Диск с Windows или любыми данными не трогается: на нём проверяется только чтение.</p>
 
     <div class="row" style="margin-top:22px">
       <button class="b" id="saveBatch">Записать на флешку</button>
@@ -207,17 +218,40 @@ a{color:var(--acc);cursor:pointer}
 <datalist id="ramSizes"><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option></datalist>
 <datalist id="ramSpeeds"><option>2666</option><option>3200</option><option>3600</option><option>4800</option><option>5200</option><option>5600</option><option>6000</option><option>6400</option></datalist>
 <datalist id="ramVendors"><option>Kingston</option><option>Samsung</option><option>Micron</option><option>Crucial</option><option>SK hynix</option><option>ADATA</option><option>Patriot</option><option>Netac</option><option>Digma</option><option>Apacer</option><option>G.Skill</option><option>Corsair</option><option>Kingspec</option></datalist>
-<datalist id="cpuList"></datalist>
 <datalist id="gpuList"></datalist>
 
 <!--VENDOR-->
 <script>
 "use strict";
 // ---------- справочник ----------
-const CPUS = `Intel Core i3-12100|4|8;Intel Core i3-12100F|4|8;Intel Core i5-12400|6|12;Intel Core i5-12400F|6|12;Intel Core i5-12500|6|12;Intel Core i5-12600K|10|16;Intel Core i7-12700|12|20;Intel Core i7-12700K|12|20;Intel Core i9-12900K|16|24;Intel Core i3-13100|4|8;Intel Core i3-13100F|4|8;Intel Core i5-13400|10|16;Intel Core i5-13400F|10|16;Intel Core i5-13500|14|20;Intel Core i5-13600K|14|20;Intel Core i7-13700|16|24;Intel Core i7-13700K|16|24;Intel Core i9-13900K|24|32;Intel Core i3-14100|4|8;Intel Core i3-14100F|4|8;Intel Core i5-14400|10|16;Intel Core i5-14400F|10|16;Intel Core i5-14500|14|20;Intel Core i5-14600K|14|20;Intel Core i7-14700|20|28;Intel Core i7-14700K|20|28;Intel Core i9-14900K|24|32;Intel Core Ultra 5 225|10|10;Intel Core Ultra 5 225F|10|10;Intel Core Ultra 5 245K|14|14;Intel Core Ultra 7 265|20|20;Intel Core Ultra 7 265K|20|20;Intel Core Ultra 9 285K|24|24;Intel Pentium Gold G7400|2|4;Intel Celeron G6900|2|2;Intel N100|4|4;AMD Ryzen 5 5500|6|12;AMD Ryzen 5 5600|6|12;AMD Ryzen 5 5600G|6|12;AMD Ryzen 5 5600X|6|12;AMD Ryzen 7 5700X|8|16;AMD Ryzen 7 5800X|8|16;AMD Ryzen 5 7500F|6|12;AMD Ryzen 5 7600|6|12;AMD Ryzen 5 7600X|6|12;AMD Ryzen 7 7700|8|16;AMD Ryzen 7 7700X|8|16;AMD Ryzen 7 7800X3D|8|16;AMD Ryzen 9 7900|12|24;AMD Ryzen 9 7950X|16|32;AMD Ryzen 5 8500G|6|12;AMD Ryzen 5 8600G|6|12;AMD Ryzen 7 8700G|8|16;AMD Ryzen 5 9600|6|12;AMD Ryzen 5 9600X|6|12;AMD Ryzen 7 9700X|8|16;AMD Ryzen 7 9800X3D|8|16;AMD Ryzen 9 9900X|12|24;AMD Ryzen 9 9950X|16|32`
-  .split(";").map(s => { const [m, c, t] = s.split("|"); return {m, c: +c, t: +t}; });
-const GPUS = `NVIDIA GeForce GT 1030|2;NVIDIA GeForce GTX 1650|4;NVIDIA GeForce RTX 3050|8;NVIDIA GeForce RTX 3060|12;NVIDIA GeForce RTX 4060|8;NVIDIA GeForce RTX 4060 Ti|8;NVIDIA GeForce RTX 4070|12;NVIDIA GeForce RTX 4070 SUPER|12;NVIDIA GeForce RTX 4070 Ti SUPER|16;NVIDIA GeForce RTX 4080 SUPER|16;NVIDIA GeForce RTX 4090|24;NVIDIA GeForce RTX 5050|8;NVIDIA GeForce RTX 5060|8;NVIDIA GeForce RTX 5060 Ti|16;NVIDIA GeForce RTX 5070|12;NVIDIA GeForce RTX 5070 Ti|16;NVIDIA GeForce RTX 5080|16;NVIDIA GeForce RTX 5090|32;NVIDIA RTX A2000|12;NVIDIA RTX A4000|16;NVIDIA RTX 2000 Ada|16;NVIDIA RTX 4000 Ada|20;AMD Radeon RX 6600|8;AMD Radeon RX 7600|8;AMD Radeon RX 7600 XT|16;AMD Radeon RX 7700 XT|12;AMD Radeon RX 7800 XT|16;AMD Radeon RX 9060 XT|16;AMD Radeon RX 9070|16;AMD Radeon RX 9070 XT|16;Intel Arc A380|6;Intel Arc A750|8;Intel Arc A770|16;Intel Arc B570|10;Intel Arc B580|12`
-  .split(";").map(s => { const [m, v] = s.split("|"); return {m, v: +v}; });
+// Справочник настольных процессоров (характеристики производителя — те же, что на CPU World / Intel ARK / AMD).
+// Строка: модель|ядра|потоки|база ГГц|турбо ГГц|L3 МБ|TDP Вт|встроенная графика (1/0)
+const CPU_GROUPS = [
+ ["Intel Core Ultra 200S (Arrow Lake)", "LGA1851", `Intel Core Ultra 9 285K|24|24|3.7|5.7|36|125|1;Intel Core Ultra 9 285|24|24|2.5|5.6|36|65|1;Intel Core Ultra 7 265K|20|20|3.9|5.5|30|125|1;Intel Core Ultra 7 265KF|20|20|3.9|5.5|30|125|0;Intel Core Ultra 7 265|20|20|2.4|5.3|30|65|1;Intel Core Ultra 7 265F|20|20|2.4|5.3|30|65|0;Intel Core Ultra 5 245K|14|14|4.2|5.2|24|125|1;Intel Core Ultra 5 245KF|14|14|4.2|5.2|24|125|0;Intel Core Ultra 5 245|14|14|3.5|5.1|24|65|1;Intel Core Ultra 5 235|14|14|3.4|5.0|24|65|1;Intel Core Ultra 5 225|10|10|3.3|4.9|20|65|1;Intel Core Ultra 5 225F|10|10|3.3|4.9|20|65|0`],
+ ["Intel Core 14-го поколения (Raptor Lake Refresh)", "LGA1700", `Intel Core i9-14900KS|24|32|3.2|6.2|36|150|1;Intel Core i9-14900K|24|32|3.2|6.0|36|125|1;Intel Core i9-14900KF|24|32|3.2|6.0|36|125|0;Intel Core i9-14900|24|32|2.0|5.8|36|65|1;Intel Core i9-14900F|24|32|2.0|5.8|36|65|0;Intel Core i7-14700K|20|28|3.4|5.6|33|125|1;Intel Core i7-14700KF|20|28|3.4|5.6|33|125|0;Intel Core i7-14700|20|28|2.1|5.4|33|65|1;Intel Core i7-14700F|20|28|2.1|5.4|33|65|0;Intel Core i5-14600K|14|20|3.5|5.3|24|125|1;Intel Core i5-14600KF|14|20|3.5|5.3|24|125|0;Intel Core i5-14600|14|20|2.7|5.2|24|65|1;Intel Core i5-14500|14|20|2.6|5.0|24|65|1;Intel Core i5-14490F|10|16|2.8|4.9|24|65|0;Intel Core i5-14400|10|16|2.5|4.7|20|65|1;Intel Core i5-14400F|10|16|2.5|4.7|20|65|0;Intel Core i3-14100|4|8|3.5|4.7|12|60|1;Intel Core i3-14100F|4|8|3.5|4.7|12|58|0;Intel Processor 300|2|4|3.9||6|46|1`],
+ ["Intel Core 13-го поколения (Raptor Lake)", "LGA1700", `Intel Core i9-13900KS|24|32|3.2|6.0|36|150|1;Intel Core i9-13900K|24|32|3.0|5.8|36|125|1;Intel Core i9-13900KF|24|32|3.0|5.8|36|125|0;Intel Core i9-13900|24|32|2.0|5.6|36|65|1;Intel Core i9-13900F|24|32|2.0|5.6|36|65|0;Intel Core i7-13700K|16|24|3.4|5.4|30|125|1;Intel Core i7-13700KF|16|24|3.4|5.4|30|125|0;Intel Core i7-13700|16|24|2.1|5.2|30|65|1;Intel Core i7-13700F|16|24|2.1|5.2|30|65|0;Intel Core i5-13600K|14|20|3.5|5.1|24|125|1;Intel Core i5-13600KF|14|20|3.5|5.1|24|125|0;Intel Core i5-13600|14|20|2.7|5.0|24|65|1;Intel Core i5-13500|14|20|2.5|4.8|24|65|1;Intel Core i5-13500T|14|20|1.6|4.6|24|35|1;Intel Core i5-13490F|10|16|2.5|4.8|24|65|0;Intel Core i5-13400|10|16|2.5|4.6|20|65|1;Intel Core i5-13400F|10|16|2.5|4.6|20|65|0;Intel Core i3-13100|4|8|3.4|4.5|12|60|1;Intel Core i3-13100F|4|8|3.4|4.5|12|58|0`],
+ ["Intel Core 12-го поколения (Alder Lake)", "LGA1700", `Intel Core i9-12900KS|16|24|3.4|5.5|30|150|1;Intel Core i9-12900K|16|24|3.2|5.2|30|125|1;Intel Core i9-12900KF|16|24|3.2|5.2|30|125|0;Intel Core i9-12900|16|24|2.4|5.1|30|65|1;Intel Core i9-12900F|16|24|2.4|5.1|30|65|0;Intel Core i7-12700K|12|20|3.6|5.0|25|125|1;Intel Core i7-12700KF|12|20|3.6|5.0|25|125|0;Intel Core i7-12700|12|20|2.1|4.9|25|65|1;Intel Core i7-12700F|12|20|2.1|4.9|25|65|0;Intel Core i7-12700T|12|20|1.4|4.7|25|35|1;Intel Core i5-12600K|10|16|3.7|4.9|20|125|1;Intel Core i5-12600KF|10|16|3.7|4.9|20|125|0;Intel Core i5-12600|6|12|3.3|4.8|18|65|1;Intel Core i5-12500|6|12|3.0|4.6|18|65|1;Intel Core i5-12500T|6|12|2.0|4.4|18|35|1;Intel Core i5-12490F|6|12|3.0|4.6|20|65|0;Intel Core i5-12400|6|12|2.5|4.4|18|65|1;Intel Core i5-12400F|6|12|2.5|4.4|18|65|0;Intel Core i3-12300|4|8|3.5|4.4|12|60|1;Intel Core i3-12100|4|8|3.3|4.3|12|60|1;Intel Core i3-12100F|4|8|3.3|4.3|12|58|0;Intel Core i3-12100T|4|8|2.2|4.1|12|35|1;Intel Pentium Gold G7400|2|4|3.7||6|46|1;Intel Celeron G6900|2|2|3.4||4|46|1`],
+ ["Intel Core 11-го поколения (Rocket Lake)", "LGA1200", `Intel Core i9-11900K|8|16|3.5|5.3|16|125|1;Intel Core i9-11900KF|8|16|3.5|5.3|16|125|0;Intel Core i9-11900|8|16|2.5|5.2|16|65|1;Intel Core i9-11900F|8|16|2.5|5.2|16|65|0;Intel Core i7-11700K|8|16|3.6|5.0|16|125|1;Intel Core i7-11700KF|8|16|3.6|5.0|16|125|0;Intel Core i7-11700|8|16|2.5|4.9|16|65|1;Intel Core i7-11700F|8|16|2.5|4.9|16|65|0;Intel Core i5-11600K|6|12|3.9|4.9|12|125|1;Intel Core i5-11600KF|6|12|3.9|4.9|12|125|0;Intel Core i5-11600|6|12|2.8|4.8|12|65|1;Intel Core i5-11500|6|12|2.7|4.6|12|65|1;Intel Core i5-11400|6|12|2.6|4.4|12|65|1;Intel Core i5-11400F|6|12|2.6|4.4|12|65|0`],
+ ["Intel Core 10-го поколения (Comet Lake)", "LGA1200", `Intel Core i9-10900K|10|20|3.7|5.3|20|125|1;Intel Core i9-10900KF|10|20|3.7|5.3|20|125|0;Intel Core i9-10900|10|20|2.8|5.2|20|65|1;Intel Core i9-10900F|10|20|2.8|5.2|20|65|0;Intel Core i7-10700K|8|16|3.8|5.1|16|125|1;Intel Core i7-10700KF|8|16|3.8|5.1|16|125|0;Intel Core i7-10700|8|16|2.9|4.8|16|65|1;Intel Core i7-10700F|8|16|2.9|4.8|16|65|0;Intel Core i7-10700T|8|16|2.0|4.5|16|35|1;Intel Core i5-10600K|6|12|4.1|4.8|12|125|1;Intel Core i5-10600KF|6|12|4.1|4.8|12|125|0;Intel Core i5-10600|6|12|3.3|4.8|12|65|1;Intel Core i5-10500|6|12|3.1|4.5|12|65|1;Intel Core i5-10500T|6|12|2.3|3.8|12|35|1;Intel Core i5-10400|6|12|2.9|4.3|12|65|1;Intel Core i5-10400F|6|12|2.9|4.3|12|65|0;Intel Core i3-10320|4|8|3.8|4.6|8|65|1;Intel Core i3-10300|4|8|3.7|4.4|8|62|1;Intel Core i3-10105|4|8|3.7|4.4|6|65|1;Intel Core i3-10105F|4|8|3.7|4.4|6|65|0;Intel Core i3-10100|4|8|3.6|4.3|6|65|1;Intel Core i3-10100F|4|8|3.6|4.3|6|65|0;Intel Core i3-10100T|4|8|3.0|3.8|6|35|1;Intel Pentium Gold G6405|2|4|4.1||4|58|1;Intel Pentium Gold G6400|2|4|4.0||4|58|1;Intel Celeron G5905|2|2|3.5||4|58|1;Intel Celeron G5900|2|2|3.4||2|58|1`],
+ ["Intel Core 9-го поколения (Coffee Lake Refresh)", "LGA1151", `Intel Core i9-9900K|8|16|3.6|5.0|16|95|1;Intel Core i9-9900KF|8|16|3.6|5.0|16|95|0;Intel Core i9-9900|8|16|3.1|5.0|16|65|1;Intel Core i7-9700K|8|8|3.6|4.9|12|95|1;Intel Core i7-9700KF|8|8|3.6|4.9|12|95|0;Intel Core i7-9700|8|8|3.0|4.7|12|65|1;Intel Core i7-9700F|8|8|3.0|4.7|12|65|0;Intel Core i5-9600K|6|6|3.7|4.6|9|95|1;Intel Core i5-9600KF|6|6|3.7|4.6|9|95|0;Intel Core i5-9600|6|6|3.1|4.6|9|65|1;Intel Core i5-9500|6|6|3.0|4.4|9|65|1;Intel Core i5-9400|6|6|2.9|4.1|9|65|1;Intel Core i5-9400F|6|6|2.9|4.1|9|65|0;Intel Core i3-9350K|4|4|4.0|4.6|8|91|1;Intel Core i3-9300|4|4|3.7|4.3|8|62|1;Intel Core i3-9100|4|4|3.6|4.2|6|65|1;Intel Core i3-9100F|4|4|3.6|4.2|6|65|0;Intel Pentium Gold G5420|2|4|3.8||4|54|1;Intel Celeron G4930|2|2|3.2||2|54|1`],
+ ["Intel Core 8-го поколения (Coffee Lake)", "LGA1151", `Intel Core i7-8086K|6|12|4.0|5.0|12|95|1;Intel Core i7-8700K|6|12|3.7|4.7|12|95|1;Intel Core i7-8700|6|12|3.2|4.6|12|65|1;Intel Core i5-8600K|6|6|3.6|4.3|9|95|1;Intel Core i5-8600|6|6|3.1|4.3|9|65|1;Intel Core i5-8500|6|6|3.0|4.1|9|65|1;Intel Core i5-8400|6|6|2.8|4.0|9|65|1;Intel Core i3-8350K|4|4|4.0||8|91|1;Intel Core i3-8300|4|4|3.7||8|62|1;Intel Core i3-8100|4|4|3.6||6|65|1;Intel Pentium Gold G5600|2|4|3.9||4|54|1;Intel Pentium Gold G5500|2|4|3.8||4|54|1;Intel Pentium Gold G5400|2|4|3.7||4|54|1;Intel Celeron G4920|2|2|3.2||2|54|1;Intel Celeron G4900|2|2|3.1||2|54|1`],
+ ["Intel Core 7-го поколения (Kaby Lake)", "LGA1151", `Intel Core i7-7700K|4|8|4.2|4.5|8|91|1;Intel Core i7-7700|4|8|3.6|4.2|8|65|1;Intel Core i5-7600K|4|4|3.8|4.2|6|91|1;Intel Core i5-7600|4|4|3.5|4.1|6|65|1;Intel Core i5-7500|4|4|3.4|3.8|6|65|1;Intel Core i5-7400|4|4|3.0|3.5|6|65|1;Intel Core i3-7350K|2|4|4.2||4|60|1;Intel Core i3-7300|2|4|4.0||4|51|1;Intel Core i3-7100|2|4|3.9||3|51|1;Intel Pentium G4600|2|4|3.6||3|51|1;Intel Pentium G4560|2|4|3.5||3|54|1;Intel Celeron G3930|2|2|2.9||2|51|1`],
+ ["Intel Core 6-го поколения (Skylake)", "LGA1151", `Intel Core i7-6700K|4|8|4.0|4.2|8|91|1;Intel Core i7-6700|4|8|3.4|4.0|8|65|1;Intel Core i5-6600K|4|4|3.5|3.9|6|91|1;Intel Core i5-6600|4|4|3.3|3.9|6|65|1;Intel Core i5-6500|4|4|3.2|3.6|6|65|1;Intel Core i5-6400|4|4|2.7|3.3|6|65|1;Intel Core i3-6320|2|4|3.9||4|51|1;Intel Core i3-6300|2|4|3.8||4|51|1;Intel Core i3-6100|2|4|3.7||3|51|1;Intel Pentium G4500|2|2|3.5||3|51|1;Intel Pentium G4400|2|2|3.3||3|54|1;Intel Celeron G3900|2|2|2.8||2|51|1`],
+ ["Intel N / Celeron для мини-ПК и моноблоков", "BGA (распаян)", `Intel Core i3-N305|8|8|1.8|3.8|6|15|1;Intel N200|4|4|1.0|3.7|6|6|1;Intel N150|4|4||3.6|6|6|1;Intel N100|4|4|0.8|3.4|6|6|1;Intel N97|4|4|2.0|3.6|6|12|1;Intel N95|4|4|1.7|3.4|6|15|1;Intel Celeron N5105|4|4|2.0|2.9|4|10|1;Intel Celeron J4125|4|4|2.0|2.7|4|10|1`],
+ ["AMD Ryzen 9000 (Zen 5)", "AM5", `AMD Ryzen 9 9950X3D|16|32|4.3|5.7|128|170|1;AMD Ryzen 9 9950X|16|32|4.3|5.7|64|170|1;AMD Ryzen 9 9900X3D|12|24|4.4|5.5|128|120|1;AMD Ryzen 9 9900X|12|24|4.4|5.6|64|120|1;AMD Ryzen 7 9800X3D|8|16|4.7|5.2|96|120|1;AMD Ryzen 7 9700X|8|16|3.8|5.5|32|65|1;AMD Ryzen 5 9600X|6|12|3.9|5.4|32|65|1;AMD Ryzen 5 9600|6|12|3.8|5.2|32|65|1`],
+ ["AMD Ryzen 8000G / 8000F (Zen 4, Phoenix)", "AM5", `AMD Ryzen 7 8700G|8|16|4.2|5.1|16|65|1;AMD Ryzen 7 8700F|8|16|4.1|5.0|16|65|0;AMD Ryzen 5 8600G|6|12|4.3|5.0|16|65|1;AMD Ryzen 5 8500G|6|12|3.5|5.0|16|65|1;AMD Ryzen 5 8400F|6|12|4.2|4.7|16|65|0;AMD Ryzen 3 8300G|4|8|3.4|4.9|8|65|1`],
+ ["AMD Ryzen 7000 (Zen 4)", "AM5", `AMD Ryzen 9 7950X3D|16|32|4.2|5.7|128|120|1;AMD Ryzen 9 7950X|16|32|4.5|5.7|64|170|1;AMD Ryzen 9 7900X3D|12|24|4.4|5.6|128|120|1;AMD Ryzen 9 7900X|12|24|4.7|5.6|64|170|1;AMD Ryzen 9 7900|12|24|3.7|5.4|64|65|1;AMD Ryzen 7 7800X3D|8|16|4.2|5.0|96|120|1;AMD Ryzen 7 7700X|8|16|4.5|5.4|32|105|1;AMD Ryzen 7 7700|8|16|3.8|5.3|32|65|1;AMD Ryzen 5 7600X|6|12|4.7|5.3|32|105|1;AMD Ryzen 5 7600|6|12|3.8|5.1|32|65|1;AMD Ryzen 5 7500F|6|12|3.7|5.0|32|65|0`],
+ ["AMD Ryzen 5000 (Zen 3)", "AM4", `AMD Ryzen 9 5950X|16|32|3.4|4.9|64|105|0;AMD Ryzen 9 5900X|12|24|3.7|4.8|64|105|0;AMD Ryzen 7 5800X3D|8|16|3.4|4.5|96|105|0;AMD Ryzen 7 5800X|8|16|3.8|4.7|32|105|0;AMD Ryzen 7 5700X3D|8|16|3.0|4.1|96|105|0;AMD Ryzen 7 5700X|8|16|3.4|4.6|32|65|0;AMD Ryzen 7 5700G|8|16|3.8|4.6|16|65|1;AMD Ryzen 7 5700|8|16|3.7|4.6|16|65|0;AMD Ryzen 7 PRO 5750G|8|16|3.8|4.6|16|65|1;AMD Ryzen 5 5600X3D|6|12|3.3|4.4|96|105|0;AMD Ryzen 5 5600X|6|12|3.7|4.6|32|65|0;AMD Ryzen 5 5600|6|12|3.5|4.4|32|65|0;AMD Ryzen 5 5600G|6|12|3.9|4.4|16|65|1;AMD Ryzen 5 5600GT|6|12|3.6|4.6|16|65|1;AMD Ryzen 5 PRO 5650G|6|12|3.9|4.4|16|65|1;AMD Ryzen 5 5500GT|6|12|3.6|4.4|16|65|1;AMD Ryzen 5 5500|6|12|3.6|4.2|16|65|0;AMD Ryzen 3 5300G|4|8|4.0|4.2|8|65|1`],
+ ["AMD Ryzen 4000 (Zen 2, Renoir)", "AM4", `AMD Ryzen 7 4700G|8|16|3.6|4.4|8|65|1;AMD Ryzen 7 PRO 4750G|8|16|3.6|4.4|8|65|1;AMD Ryzen 5 4600G|6|12|3.7|4.2|8|65|1;AMD Ryzen 5 PRO 4650G|6|12|3.7|4.2|8|65|1;AMD Ryzen 5 4500|6|12|3.6|4.1|8|65|0;AMD Ryzen 3 4300G|4|8|3.8|4.0|4|65|1;AMD Ryzen 3 PRO 4350G|4|8|3.8|4.0|4|65|1;AMD Ryzen 3 4100|4|8|3.8|4.0|4|65|0`],
+ ["AMD Ryzen 3000 (Zen 2) и Athlon", "AM4", `AMD Ryzen 9 3950X|16|32|3.5|4.7|64|105|0;AMD Ryzen 9 3900X|12|24|3.8|4.6|64|105|0;AMD Ryzen 7 3800X|8|16|3.9|4.5|32|105|0;AMD Ryzen 7 3700X|8|16|3.6|4.4|32|65|0;AMD Ryzen 5 3600X|6|12|3.8|4.4|32|95|0;AMD Ryzen 5 3600|6|12|3.6|4.2|32|65|0;AMD Ryzen 5 3500X|6|6|3.6|4.1|32|65|0;AMD Ryzen 5 3400G|4|8|3.7|4.2|4|65|1;AMD Ryzen 3 3300X|4|8|3.8|4.3|16|65|0;AMD Ryzen 3 3200G|4|4|3.6|4.0|4|65|1;AMD Ryzen 3 3100|4|8|3.6|3.9|16|65|0;AMD Athlon 3000G|2|4|3.5||4|35|1;AMD Athlon 200GE|2|4|3.2||4|35|1`],
+ ["AMD Ryzen 2000 / 1000 (Zen, Zen+)", "AM4", `AMD Ryzen 7 2700X|8|16|3.7|4.3|16|105|0;AMD Ryzen 7 2700|8|16|3.2|4.1|16|65|0;AMD Ryzen 5 2600X|6|12|3.6|4.2|16|95|0;AMD Ryzen 5 2600|6|12|3.4|3.9|16|65|0;AMD Ryzen 5 2400G|4|8|3.6|3.9|4|65|1;AMD Ryzen 3 2200G|4|4|3.5|3.7|4|65|1;AMD Ryzen 7 1800X|8|16|3.6|4.0|16|95|0;AMD Ryzen 7 1700X|8|16|3.4|3.8|16|95|0;AMD Ryzen 7 1700|8|16|3.0|3.7|16|65|0;AMD Ryzen 5 1600X|6|12|3.6|4.0|16|95|0;AMD Ryzen 5 1600|6|12|3.2|3.6|16|65|0;AMD Ryzen 5 1500X|4|8|3.5|3.7|16|65|0;AMD Ryzen 5 1400|4|8|3.2|3.4|8|65|0;AMD Ryzen 3 1300X|4|4|3.5|3.7|8|65|0;AMD Ryzen 3 1200|4|4|3.1|3.4|8|65|0`],
+];
+const CPUS = CPU_GROUPS.flatMap(([group, socket, list]) => list.split(";").map(s => {
+  const [m, c, t, b, x, l3, w, g] = s.split("|");
+  return {m, group, socket, c: +c, t: +t, base: +b || 0, boost: +x || 0, l3: +l3, tdp: +w, igpu: g === "1"};
+}));
+const GPUS = `NVIDIA GeForce GT 1030|2|GDDR5;NVIDIA GeForce GTX 1650|4|GDDR6;NVIDIA GeForce RTX 3050|8|GDDR6;NVIDIA GeForce RTX 3060|12|GDDR6;NVIDIA GeForce RTX 4060|8|GDDR6;NVIDIA GeForce RTX 4060 Ti|8|GDDR6;NVIDIA GeForce RTX 4070|12|GDDR6X;NVIDIA GeForce RTX 4070 SUPER|12|GDDR6X;NVIDIA GeForce RTX 4070 Ti SUPER|16|GDDR6X;NVIDIA GeForce RTX 4080 SUPER|16|GDDR6X;NVIDIA GeForce RTX 4090|24|GDDR6X;NVIDIA GeForce RTX 5050|8|GDDR6;NVIDIA GeForce RTX 5060|8|GDDR7;NVIDIA GeForce RTX 5060 Ti|16|GDDR7;NVIDIA GeForce RTX 5070|12|GDDR7;NVIDIA GeForce RTX 5070 Ti|16|GDDR7;NVIDIA GeForce RTX 5080|16|GDDR7;NVIDIA GeForce RTX 5090|32|GDDR7;NVIDIA RTX A2000|12|GDDR6;NVIDIA RTX A4000|16|GDDR6;NVIDIA RTX 2000 Ada|16|GDDR6;NVIDIA RTX 4000 Ada|20|GDDR6;AMD Radeon RX 6600|8|GDDR6;AMD Radeon RX 7600|8|GDDR6;AMD Radeon RX 7600 XT|16|GDDR6;AMD Radeon RX 7700 XT|12|GDDR6;AMD Radeon RX 7800 XT|16|GDDR6;AMD Radeon RX 9060 XT|16|GDDR6;AMD Radeon RX 9070|16|GDDR6;AMD Radeon RX 9070 XT|16|GDDR6;Intel Arc A380|6|GDDR6;Intel Arc A750|8|GDDR6;Intel Arc A770|16|GDDR6;Intel Arc B570|10|GDDR6;Intel Arc B580|12|GDDR6`
+  .split(";").map(s => { const [m, v, mt] = s.split("|"); return {m, v: +v, mt}; });
 const TESTS = {quick: {cpu_s: 30, ram_s: 60, disk_s: 8, gpu_s: 30}, std: {cpu_s: 60, ram_s: 120, disk_s: 15, gpu_s: 60},
                long: {cpu_s: 300, ram_s: 600, disk_s: 30, gpu_s: 300}};
 
@@ -226,15 +260,51 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&
 const st = {flash: null, acc: null, reports: [], edit: null};
 const ICON = {ok: "✅", warn: "⚠️", fail: "❌"};
 
-$("cpuList").innerHTML = CPUS.map(c => `<option value="${c.m}">`).join("");
 $("gpuList").innerHTML = GPUS.map(g => `<option value="${g.m}">`).join("");
-$("cpuModel").addEventListener("change", () => {
-  const c = CPUS.find(x => x.m.toLowerCase() === $("cpuModel").value.trim().toLowerCase());
+// ---------- выбор процессора (только из справочника) ----------
+const cpuNorm = s => String(s || "").toLowerCase().replace(/\((r|tm)\)|®|™/g, " ").replace(/\b(intel|amd|core|processor|cpu)\b/g, " ")
+  .replace(/[\s-]+/g, "");
+const cpuByName = m => CPUS.find(c => c.m === m) || CPUS.find(c => cpuNorm(c.m) === cpuNorm(m));
+const ghz = v => v ? String(v).replace(".", ",") : "";
+st.cpuLegacy = null;  // модель из старой партии, которой нет в справочнике
+function renderCpuSelect() {
+  const sel = $("cpuModel"), cur = sel.value, q = cpuNorm($("cpuFind").value);
+  const hit = c => !q || cpuNorm(c.m).includes(q) || c.m === cur;
+  let html = `<option value="">— не проверять —</option>`;
+  if (st.cpuLegacy) html += `<option value="${esc(st.cpuLegacy.model)}">${esc(st.cpuLegacy.model)} (нет в справочнике)</option>`;
+  for (const [g, sock] of CPU_GROUPS) {
+    const list = CPUS.filter(c => c.group === g && hit(c));
+    if (list.length) html += `<optgroup label="${esc(g)} · ${esc(sock)}">` +
+      list.map(c => `<option value="${esc(c.m)}">${esc(c.m)} — ${c.c} яд. / ${c.t} пот.</option>`).join("") + `</optgroup>`;
+  }
+  sel.innerHTML = html; sel.value = cur;
+}
+function cpuChanged() {
+  const m = $("cpuModel").value, c = CPUS.find(x => x.m === m);
   if (c) { $("cpuCores").value = c.c; $("cpuThreads").value = c.t; }
+  else if (!m) { $("cpuCores").value = ""; $("cpuThreads").value = ""; }
+  else { $("cpuCores").value = st.cpuLegacy?.cores ?? ""; $("cpuThreads").value = st.cpuLegacy?.threads ?? ""; }
+  $("cpuInfo").innerHTML = c
+    ? `${esc(c.group)} · сокет ${esc(c.socket)} · ${c.base ? `база ${ghz(c.base)} ГГц` : ""}${c.boost ? `${c.base ? ", " : ""}турбо до ${ghz(c.boost)} ГГц` : ""}` +
+      ` · L3 ${c.l3} МБ · TDP ${c.tdp} Вт · ${c.igpu ? "встроенная графика есть" : "<b>без встроенной графики</b> — нужна видеокарта"}`
+    : m ? `<span style="color:var(--warn)">Модели нет в справочнике — выберите процессор из списка.</span>` : "";
+}
+function setCpu(cpu) {
+  const m = cpu?.model || "", c = m ? cpuByName(m) : null;
+  st.cpuLegacy = m && !c ? {model: m, cores: cpu.cores, threads: cpu.threads} : null;
+  $("cpuFind").value = ""; renderCpuSelect();
+  $("cpuModel").value = c ? c.m : m; cpuChanged();
+}
+$("cpuFind").addEventListener("input", () => {
+  renderCpuSelect();
+  const sel = $("cpuModel"), opts = [...sel.querySelectorAll("optgroup option")];
+  if (!sel.value && opts.length === 1) { sel.value = opts[0].value; cpuChanged(); }
 });
+$("cpuModel").addEventListener("change", cpuChanged);
+renderCpuSelect();
 $("gpuModel").addEventListener("change", () => {
   const g = GPUS.find(x => x.m.toLowerCase() === $("gpuModel").value.trim().toLowerCase());
-  if (g) $("gpuVram").value = g.v;
+  if (g) { $("gpuVram").value = g.v; $("gpuMem").value = g.mt || ""; }
 });
 
 // ---------- вкладки ----------
@@ -270,6 +340,8 @@ async function reportsDir(create = true) { return sub(st.flash, "отчёты", 
 async function loadFlash() {
   if (!st.flash) return;
   st.acc = normAcc(await readJSON(st.flash, "партия.json"));
+  try { st.flashTpl = (await readJSON(st.flash, "шаблоны.json")) || {}; } catch (e) { st.flashTpl = {}; }
+  renderTpls();
   st.reports = [];
   try {
     const rd = await reportsDir();
@@ -363,27 +435,34 @@ document.body.insertAdjacentHTML("beforeend", `<datalist id="diskSizes"><option>
 $("addDisk").onclick = () => diskRow();
 diskRow();
 
+function cpuSpec() {
+  const m = $("cpuModel").value, c = CPUS.find(x => x.m === m);
+  if (c) return {model: c.m, cores: c.c, threads: c.t, base_ghz: c.base || undefined, boost_ghz: c.boost || undefined,
+                 l3_mb: c.l3, tdp_w: c.tdp, socket: c.socket, igpu: c.igpu};
+  return m ? {model: m, cores: numOr("cpuCores"), threads: numOr("cpuThreads")} : {model: ""};
+}
 const numOr = (id) => { const v = parseFloat($(id).value); return isFinite(v) && v > 0 ? v : undefined; };
 function formSpec() {
   const gpuModel = $("gpuModel").value.trim();
   return {
-    cpu: {model: $("cpuModel").value.trim(), cores: numOr("cpuCores"), threads: numOr("cpuThreads")},
+    cpu: cpuSpec(),
     ram: {total_gb: numOr("ramTotal"), type: $("ramType").value, speed: numOr("ramSpeed"), modules: numOr("ramModules"), vendor: $("ramVendor").value.trim()},
-    gpu: gpuModel ? {model: gpuModel, vram_gb: numOr("gpuVram")} : {none: true},
+    gpu: gpuModel ? {model: gpuModel, vram_gb: numOr("gpuVram"), mem_type: $("gpuMem").value || undefined} : {none: true},
     disks: [...$("disks").children].map(d => ({kind: d.querySelector(".dk").value, size_gb: +d.querySelector(".ds").value, model: d.querySelector(".dm").value.trim()})).filter(d => d.size_gb > 0),
-    board: {model: $("board").value.trim()}, network: true, wifi: $("wifi").checked,
+    board: {model: $("board").value.trim()}, network: true, lan: $("lan").checked, wifi: $("wifi").checked, optical: $("optical").checked,
   };
 }
-function formTests() { return {...TESTS[$("testMode").value], display: $("tDisplay").checked, "3d": $("t3d").checked, sound: $("tSound").checked, mode: $("testMode").value}; }
+function formTests() { return {...TESTS[$("testMode").value], display: $("tDisplay").checked, "3d": $("t3d").checked, sound: $("tSound").checked, disk_write: $("tWrite").checked, gpt_init: $("tGpt").checked, mode: $("testMode").value}; }
 function fillForm(b) {
   const s = b.spec || {}, set = (id, v) => $(id).value = v ?? "";
   set("bName", b.name); set("bCount", b.count);
-  set("cpuModel", s.cpu?.model); set("cpuCores", s.cpu?.cores); set("cpuThreads", s.cpu?.threads);
+  setCpu(s.cpu);
   set("ramTotal", s.ram?.total_gb); set("ramType", s.ram?.type); set("ramSpeed", s.ram?.speed); set("ramModules", s.ram?.modules); set("ramVendor", s.ram?.vendor);
-  set("gpuModel", s.gpu?.model); set("gpuVram", s.gpu?.vram_gb); set("board", s.board?.model); $("wifi").checked = !!s.wifi;
+  set("gpuModel", s.gpu?.model); set("gpuVram", s.gpu?.vram_gb); set("gpuMem", s.gpu?.mem_type); set("board", s.board?.model); $("wifi").checked = !!s.wifi; $("lan").checked = !!s.lan; $("optical").checked = !!s.optical;
   $("disks").innerHTML = ""; (s.disks?.length ? s.disks : [undefined]).forEach(d => diskRow(d));
   const t = b.tests || {}; set("testMode", t.mode || "std");
   $("tDisplay").checked = t.display !== false; $("t3d").checked = t["3d"] !== false; $("tSound").checked = !!t.sound;
+  $("tWrite").checked = t.disk_write !== false; $("tGpt").checked = !!t.gpt_init;
 }
 const slug = s => s.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 30);
 
@@ -423,6 +502,10 @@ $("saveBatch").onclick = async () => {
   if (!st.flash) return msg("batchMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err");
   const name = $("bName").value.trim();
   if (!name) return msg("batchMsg", "Впишите название партии.", "err");
+  const cpuSel = $("cpuModel").value, cpuCat = CPUS.find(c => c.m === cpuSel);
+  if (cpuSel && !cpuCat) return msg("batchMsg", "Процессора «" + esc(cpuSel) + "» нет в справочнике — выберите модель из списка.", "err");
+  if (cpuCat && !cpuCat.igpu && !$("gpuModel").value.trim() &&
+      !confirm(cpuCat.m + " без встроенной графики, а видеокарта не указана. Всё равно записать?")) return;
   await loadFlash();
   const today = new Date().toISOString().slice(0, 10);
   if (!st.acc) st.acc = {acceptance_id: `${today}-${Math.random().toString(36).slice(2, 6)}`, name: "", created: today, batches: []};
@@ -470,14 +553,23 @@ async function clearReports() {
   await rm(st.flash, "Приёмка.html");
 }
 
-// шаблоны — в браузере этого компьютера
-function tpls() { try { return JSON.parse(localStorage.getItem("priemka-tpl") || "{}"); } catch (e) { return {}; } }
+// шаблоны — на флешке (ПРИЁМКА/шаблоны.json, едут вместе с ней) и в браузере этого компьютера
+st.flashTpl = {};
+function localTpls() { try { return JSON.parse(localStorage.getItem("priemka-tpl") || "{}"); } catch (e) { return {}; } }
+function tpls() { return {...localTpls(), ...st.flashTpl}; }
+async function saveTpls(local) {
+  try { localStorage.setItem("priemka-tpl", JSON.stringify(local)); } catch (e) {}
+  if (st.flash) await writeFile(st.flash, "шаблоны.json", JSON.stringify(st.flashTpl, null, 1));
+}
 function renderTpls() { $("tplSel").innerHTML = `<option value="">— из шаблона —</option>` + Object.keys(tpls()).map(k => `<option>${esc(k)}</option>`).join(""); }
-$("saveTpl").onclick = () => { const n = prompt("Название шаблона:", $("bName").value || "Шаблон"); if (!n) return;
-  const t = tpls(); t[n] = {name: $("bName").value, count: +$("bCount").value, spec: formSpec(), tests: formTests()};
-  try { localStorage.setItem("priemka-tpl", JSON.stringify(t)); } catch (e) {} renderTpls(); msg("batchMsg", "Шаблон сохранён.", "ok"); };
-$("delTpl").onclick = () => { const k = $("tplSel").value; if (!k) return; const t = tpls(); delete t[k];
-  try { localStorage.setItem("priemka-tpl", JSON.stringify(t)); } catch (e) {} renderTpls(); };
+$("saveTpl").onclick = async () => { const n = prompt("Название шаблона:", $("bName").value || "Шаблон"); if (!n) return;
+  const tp = {name: $("bName").value, count: +$("bCount").value, spec: formSpec(), tests: formTests()};
+  const local = localTpls(); local[n] = tp; if (st.flash) st.flashTpl[n] = tp;
+  await saveTpls(local); renderTpls();
+  msg("batchMsg", st.flash ? "Шаблон сохранён на флешку и в этом браузере." : "Шаблон сохранён в этом браузере.", "ok"); };
+$("delTpl").onclick = async () => { const k = $("tplSel").value; if (!k) return;
+  if (!confirm(`Удалить шаблон «${k}»?`)) return;
+  const local = localTpls(); delete local[k]; delete st.flashTpl[k]; await saveTpls(local); renderTpls(); };
 $("tplSel").onchange = () => { const t = tpls()[$("tplSel").value]; if (t) fillForm(t); };
 renderTpls();
 
@@ -527,7 +619,8 @@ function actRows() {
       "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}`.trim() : "",
       "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(g => g.name.replace(/^NVIDIA GeForce /, "") + (g.vram_gb ? ` ${g.vram_gb} ГБ` : "")).join("\n") || "встроенная",
       "Накопители (S/N)": (i.disks || []).map(d => `${d.kind || ""} ${d.size_gb} ГБ ${tidy(d.model)} · ${d.serial}`.trim()).join("\n"),
-      "MAC": (i.network || []).filter(n => !n.wifi).map(n => n.mac).join("\n"),
+      "Сеть (MAC)": (i.network || []).filter(n => n.mac || n.no_driver)
+        .map(n => `${n.wifi ? "Wi-Fi" : "LAN"} ${n.no_driver ? "без драйвера" : n.mac}`).join("\n") || "нет",
       "Вердикт": r.verdict || "не завершена",
       "Замечания": (r.problems || []).map(tidy).join("\n"),
       "Дата проверки": (r.started || "").slice(0, 16).replace("T", " "),
@@ -541,7 +634,7 @@ function actCell(c, v, r, i) {
   if (c === "Инв. номер") return `<td><input data-i="${i}" class="invno" value="${esc(v)}" style="width:110px"></td>`;
   if (c === "Вердикт") return `<td class="nw">${verdictCell(r._r)}</td>`;
   if (c === "Замечания") return `<td style="min-width:260px">${v ? "<ul>" + v.split("\n").map(x => `<li>${esc(x)}</li>`).join("") + "</ul>" : "—"}</td>`;
-  if (c === "№" || c === "MAC" || c === "Дата проверки") return `<td class="nw">${br(v)}</td>`;
+  if (c === "№" || c === "Сеть (MAC)" || c === "Дата проверки") return `<td class="nw">${br(v)}</td>`;
   return `<td>${br(v)}</td>`;
 }
 function renderAct() {
@@ -572,6 +665,7 @@ function specText(s) {
   if (s.ram?.total_gb) p.push(`${s.ram.total_gb} ГБ ${s.ram.type || ""} ${s.ram.speed || ""}`.trim());
   p.push(s.gpu?.model ? s.gpu.model + (s.gpu.vram_gb ? ` ${s.gpu.vram_gb} ГБ` : "") : "встроенная графика");
   (s.disks || []).forEach(d => p.push(`${d.kind} ${d.size_gb} ГБ`));
+  if (s.optical) p.push("DVD");
   return p.join(" · ");
 }
 function actWorkbook() {
