@@ -4,8 +4,9 @@ import html
 from spec import net_text
 from util import link_text, pcie_text
 
-ICON = {"ok": "✅", "fail": "❌", "warn": "❌", "skip": "–", "info": ""}
-WORD = {"ok": "норма", "fail": "не совпадает / ошибка", "warn": "замечание", "skip": "пропущено", "info": "сведения"}
+ICON = {"ok": "✅", "fail": "❌", "warn": "❌", "skip": "–", "info": "", "extra": "⚠️", "pending": "?"}
+WORD = {"ok": "норма", "fail": "не совпадает / ошибка", "warn": "замечание", "skip": "пропущено", "info": "сведения",
+        "extra": "больше заявленного — нужно допсоглашение"}
 VERDICT_CLASS = {"ok": "v-ok", "warn": "v-warn", "fail": "v-fail", "progress": "v-prog"}
 
 CSS = """
@@ -16,7 +17,7 @@ h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}.mut{color:
 table{border-collapse:collapse;width:100%}td,th{padding:7px 9px;border-bottom:1px solid var(--line);
 text-align:left;vertical-align:top}th{font-weight:600;background:var(--soft);font-size:13px}
 .st{white-space:nowrap}.note{color:var(--mut);font-size:13px}.r-fail td{background:#fdecea}
-.r-warn td{background:#fff8e1}.badge{display:inline-block;padding:6px 14px;border-radius:8px;
+.r-warn td{background:#fff8e1}.r-extra td{background:#fff3cd}.agr{color:#8a5a00}.badge{display:inline-block;padding:6px 14px;border-radius:8px;
 font-weight:700;font-size:20px;color:#fff}.v-ok{background:var(--ok)}.v-warn{background:var(--warn)}
 .v-fail{background:var(--fail)}.v-prog{background:#888}.num{font-size:44px;font-weight:800;margin-right:14px}
 .head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.kv td:first-child{color:var(--mut);width:220px}
@@ -52,11 +53,17 @@ def pc_html(rep):
            f'<div class="mut">Проверка {e(rep.get("started", ""))}'
            f'{" — " + e(rep["finished"][11:16]) if rep.get("finished") else ""}'
            f' · серийный № {e(rep.get("serial"))}'
+           f'{" · MAC " + e(rep["mac"]) if rep.get("mac") else ""}'
+           f'{" · без тестов, как эталон №%02d" % rep["reference"] if rep.get("reference") else ""}'
            f'{" · перепроверка" if rep.get("recheck") else ""}</div>']
     if rep.get("problems"):
         out.append("<h2>Что не так</h2><ul>" + "".join(f"<li>{e(p)}</li>" for p in rep["problems"]) + "</ul>")
+    if rep.get("agreement"):
+        out.append("<h2 class=agr>⚠️ Больше заявленного — нужно допсоглашение</h2><ul>" +
+                   "".join(f"<li>{e(p)}</li>" for p in rep["agreement"]) + "</ul>")
 
-    out.append("<h2>Сверка характеристик</h2><table><tr><th>Узел</th><th>Параметр</th><th>Заявлено</th>"
+    out.append(f"<h2>{'Сверка с ТЗ' if rep.get('reqs') else 'Сверка характеристик'}</h2>"
+               "<table><tr><th>Узел</th><th>Параметр</th><th>Заявлено</th>"
                "<th>По факту</th><th></th></tr>")
     for r in rep.get("compare", []):
         out.append(f'<tr class="r-{r["status"]}"><td>{e(r["section"])}</td><td>{e(r["param"])}</td>'
@@ -88,7 +95,7 @@ def pc_html(rep):
     out.append('<h2>Серийные номера и подробности</h2><table class="kv">')
     kv = [("Система", f"{b.get('system_vendor', '')} {b.get('system_model', '')}"),
           ("Серийный № системы", b.get("system_serial")),
-          ("Материнская плата", f"{b.get('vendor', '')} {b.get('model', '')} · S/N {b.get('serial', '')}"),
+          ("Материнская плата", f"{b.get('vendor', '')} {b.get('model', '')}"),
           ("BIOS", f"{b.get('bios', '')} от {b.get('bios_date', '')}"),
           ("UUID", b.get("uuid")),
           ("Процессор", inv.get("cpu", {}).get("model"))]
@@ -134,7 +141,7 @@ def pc_html(rep):
             f'<details><summary>{e(m.get("addr", ""))} · {e(m["part"])}</summary>'
             f'<pre style="font-size:11px;white-space:pre-wrap">{_hexdump(m.get("hex", ""))}</pre></details>'
             for m in ram["spd"]))
-    out.append(f'<p class="mut">Программа приёмки ПК {e(rep.get("app_version", ""))} · партия {e(rep.get("batch_id"))}</p>')
+    out.append(f'<p class="mut">Программа приёмки ПК {e(rep.get("app_version", ""))} · позиция {e(rep.get("batch_id"))}</p>')
     return _page(f"№{rep['number']:02d} {rep.get('batch_name', '')}", "".join(out))
 
 
@@ -153,21 +160,21 @@ def summary_html(acc, reps):
     mine = sorted([r for r in reps if r.get("batch_id") in ids], key=by_num)
     other = sorted([r for r in reps if r.get("batch_id") not in ids], key=lambda r: (r.get("batch_id", ""), by_num(r)))
     cr = acc.get("created", "")
-    title = acc.get("name") or ("Приёмка от " + ".".join(reversed(cr.split("-"))) if cr else "Приёмка: партия не задана")
+    title = acc.get("name") or ("Приёмка от " + ".".join(reversed(cr.split("-"))) if cr else "Приёмка: позиции не заданы")
     out = [f"<h1>{e(title)}</h1>",
-           f'<div class="mut">Партий: {len(batches)}'
+           f'<div class="mut">Позиций: {len(batches)}'
            f'{" · ожидается ПК: " + str(sum(b.get("count") or 0 for b in batches)) if any(b.get("count") for b in batches) else ""}</div>']
     if len(batches) > 1:
         out.append(_stats(mine))
     for b in batches:
         cur = [r for r in mine if r.get("batch_id") == b["batch_id"]]
         out.append(f"<h2>{e(b.get('name', ''))}</h2>" if len(batches) > 1 else "")
-        out.append(f'<div class="mut">{e(" · ".join(v for _, v in spec_lines(b.get("spec") or {})))}'
+        out.append(f'<div class="mut">{e(" · ".join(v for _, v in spec_lines(b.get("spec") or {})) if not b.get("reqs") else str(len(b["reqs"])) + " требований ТЗ")}'
                    f'{" · ожидается ПК: " + str(b["count"]) if b.get("count") else ""}</div>')
         out.append(_stats(cur))
         out.append(_table(cur))
     if other:
-        out.append("<h2>Отчёты без партии этой приёмки (лежат на флешке)</h2>")
+        out.append("<h2>Отчёты без позиции этой приёмки (лежат на флешке)</h2>")
         out.append(_table(other, show_batch=True))
     return _page(title, "".join(out))
 
@@ -175,17 +182,24 @@ def summary_html(acc, reps):
 def _table(reps, show_batch=False):
     if not reps:
         return '<p class="mut">Пока ни одного ПК.</p>'
-    rows = ["<table><tr><th>№</th>" + ("<th>Партия</th>" if show_batch else "") +
-            "<th>Серийный №</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>"]
+    rows = ["<table><tr><th>№</th>" + ("<th>Позиция</th>" if show_batch else "") +
+            "<th>Серийный №</th><th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>"]
     for r in reps:
         probs = "; ".join(r.get("problems", [])) or "—"
         rows.append(f'<tr class="r-{r.get("verdict_code", "")}"><td><b>{r.get("number", 0):02d}</b></td>' +
                     (f"<td>{e(r.get('batch_name'))}</td>" if show_batch else "") +
                     f'<td><a href="отчёты/{e(base_name(r))}.html">{e(r.get("serial"))}</a></td>'
+                    f'<td class="st">{e(r.get("mac") or _mac(r))}</td>'
                     f'<td class="st">{ICON.get(r.get("verdict_code"), "…")} {e(r.get("verdict") or "не завершена")}</td>'
                     f'<td>{e(probs)}</td><td class="st">{e(r.get("started", "")[:16])}</td></tr>')
     rows.append("</table>")
     return "".join(rows)
+
+
+def _mac(r):
+    net = [n for n in (r.get("inventory") or {}).get("network", []) if n.get("mac")]
+    net.sort(key=lambda n: (bool(n.get("usb")), bool(n.get("wifi"))))
+    return net[0]["mac"].upper() if net else ""
 
 
 def spec_lines(sp):

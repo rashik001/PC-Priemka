@@ -35,7 +35,23 @@ def cpu():
         khz = [num(read(f), 0) for f in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq")]
         info["max_mhz"] = int(max(khz or [0]) / 1000)
     info["l3_mb"] = _l3_mb() or _cache_mb(rows.get("L3 cache") or rows.get("L3"))
+    info["base_mhz"] = _base_mhz(info["model"])
     return info
+
+
+def _base_mhz(model):
+    """Базовая частота (в ТЗ «частота процессора базовая»). У гибридных Intel — P-ядер, т.е. наибольшая."""
+    khz = [num(read(f), 0) for f in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/base_frequency")]
+    if max(khz or [0]):
+        return int(max(khz) / 1000)
+    mhz = [num(read(f), 0) for f in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/acpi_cppc/nominal_freq")]
+    if max(mhz or [0]):
+        return int(max(mhz))
+    m = re.search(r"@ ?([\d.]+) ?GHz", model or "")
+    if m:
+        return int(float(m.group(1)) * 1000)
+    m = re.search(r"Current Speed:\s*(\d+) MHz", run(["dmidecode", "-t", "4"])[1])
+    return int(m.group(1)) if m else 0
 
 
 def _cache_mb(s):
@@ -294,7 +310,8 @@ def _smart_summary(s):
 def board():
     d = lambda k: read(f"/sys/class/dmi/id/{k}")
     return {
-        "vendor": d("board_vendor"), "model": d("board_name"), "serial": d("board_serial"),
+        # серийный номер материнской платы не собираем (по требованию заказчика)
+        "vendor": d("board_vendor"), "model": d("board_name"),
         "system_vendor": d("sys_vendor"), "system_model": d("product_name"),
         "system_serial": d("product_serial"), "uuid": d("product_uuid").lower(),
         "bios": d("bios_version"), "bios_date": d("bios_date"),
@@ -348,6 +365,17 @@ def network():
     return out
 
 
+def audio():
+    """Звуковые контроллеры по шине PCI. hdmi=True — звук видеовыхода (видеокарты), не встроенный звук платы."""
+    out = []
+    for addr, (cls, model) in _pci_names().items():
+        if cls in ("0403", "0401"):
+            vid = read(f"/sys/bus/pci/devices/{addr}/vendor").lower()
+            hdmi = vid == "0x10de" or bool(re.search(r"hdmi|displayport|\bdp\b|radeon high definition|navi", model, re.I))
+            out.append({"pci": addr, "model": model, "hdmi": hdmi})
+    return out
+
+
 def secure_boot():
     for f in glob.glob("/sys/firmware/efi/efivars/SecureBoot-*"):
         try:
@@ -368,7 +396,7 @@ def inventory():
     empty = {"cpu": {"model": "не определён", "cores": 0, "threads": 0, "sockets": 1, "max_mhz": 0, "l3_mb": 0},
              "ram": {"total_gb": 0, "visible_gb": 0, "modules": [], "type": "", "speed": 0, "configured_speed": 0,
                      "vendors": [], "spd": []},
-             "board": {k: "" for k in ("vendor", "model", "serial", "system_vendor", "system_model",
+             "board": {k: "" for k in ("vendor", "model", "system_vendor", "system_model",
                                        "system_serial", "uuid", "bios", "bios_date", "chassis_serial")},
              "nvidia": (False, "", []), "kernel": "", "secure_boot": None}
     errors = {}
@@ -385,13 +413,13 @@ def inventory():
             timing[name] = round(time.time() - s, 2)
 
     jobs = {"cpu": cpu, "ram": ram_full, "gpus": gpus, "disks": disks, "optical": optical, "board": board,
-            "network": network, "secure_boot": secure_boot, "nvidia": nvidia_driver_state,
+            "network": network, "audio": audio, "secure_boot": secure_boot, "nvidia": nvidia_driver_state,
             "kernel": lambda: run(["uname", "-r"])[1].strip(),
             "nv_persist": lambda: run(["nvidia-smi", "-pm", "1"], 15)}  # дальше nvidia-smi отвечает мгновенно
     with ThreadPoolExecutor(len(jobs)) as ex:
         fut = {k: ex.submit(timed, k, fn) for k, fn in jobs.items()}
         res = {k: f.result() for k, f in fut.items()}
-    inv = {k: res[k] for k in ("cpu", "ram", "gpus", "disks", "optical", "board", "network", "secure_boot", "kernel")}
+    inv = {k: res[k] for k in ("cpu", "ram", "gpus", "disks", "optical", "board", "network", "audio", "secure_boot", "kernel")}
     timing["всего"] = round(time.time() - t0, 2)
     inv["timing"] = timing
     if errors:
@@ -423,7 +451,7 @@ def identity(inv):
     """Набор заводских идентификаторов, по которым ПК узнаётся повторно."""
     ids = set()
     b = inv.get("board", {})
-    for k in ("uuid", "serial", "system_serial", "chassis_serial"):
+    for k in ("uuid", "system_serial", "chassis_serial"):
         if not is_junk(b.get(k)):
             ids.add(f"{k}:{b[k].lower()}")
     for d in inv.get("disks", []):
@@ -435,9 +463,16 @@ def identity(inv):
     return sorted(ids)
 
 
+def primary_mac(inv):
+    """MAC встроенной сетевой карты (проводной), иначе любой — в реестр рядом с серийным номером."""
+    net = [n for n in inv.get("network", []) if n.get("mac") and n["mac"] != "00:00:00:00:00:00"]
+    net.sort(key=lambda n: (bool(n.get("usb")), bool(n.get("wifi"))))
+    return net[0]["mac"].upper() if net else ""
+
+
 def short_serial(inv):
     b = inv.get("board", {})
-    for v in (b.get("system_serial"), b.get("serial"), b.get("chassis_serial")):
+    for v in (b.get("system_serial"), b.get("chassis_serial")):
         if not is_junk(v):
             return re.sub(r"[^A-Za-z0-9-]", "", v)[:20]
     for n in inv.get("network", []):

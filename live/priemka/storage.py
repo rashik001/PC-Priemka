@@ -1,4 +1,4 @@
-"""Флешка: партия, нумерация ПК, повторное узнавание, сохранение отчётов и сводки."""
+"""Флешка: позиции (файл партия.json), нумерация ПК, повторное узнавание, сохранение отчётов и сводки."""
 import datetime as dt
 import glob
 import json
@@ -161,6 +161,21 @@ def find_previous(root, ids):
     for r in all_reports(root):
         common = ids & set(r.get("identity", []))
         if common and (best is None or r.get("started", "") > best.get("started", "")):
+            best = r
+    return best
+
+
+def find_reference(root, batch_id, uid=None):
+    """Эталон позиции: ПК этой позиции, прошедший полную проверку (все тесты, без «не годен»), самый ранний."""
+    best = None
+    for r in all_reports(root):
+        if r.get("batch_id") != batch_id or r.get("uid") == uid or not r.get("full_tests"):
+            continue
+        if r.get("verdict_code") not in ("ok", "warn") or not r.get("inventory"):
+            continue
+        if any(t.get("status") == "fail" for t in r.get("tests", []) + r.get("manual", [])):
+            continue
+        if best is None or r.get("number", 0) < best.get("number", 0):
             best = r
     return best
 

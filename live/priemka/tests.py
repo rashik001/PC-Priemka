@@ -258,7 +258,9 @@ def test_disks(cfg, progress, stop, inv):
             "nvme0n1 — Samsung SSD 990 EVO 512GB, NVMe 512 ГБ, PCIe 4.0 x4",
             "    • SMART: норма, наработка 0 ч",
             "    • Чтение: 3410 МБ/с, случайное 4K: 412 тыс. IOPS",
-            "    • Запись: 2980 МБ/с, случайная 4K: 365 тыс. IOPS"])
+            "    • Запись: 2980 МБ/с, случайная 4K: 365 тыс. IOPS"],
+            {"nvme0n1": {"model": "Samsung SSD 990 EVO 512GB", "link": "PCIe 4.0 x4", "read_mbps": 4010,
+                         "rand4k_read_iops": 412000, "write_tested": True, "write_mbps": 2980, "rand4k_write_iops": 365000}})
         r["list"] = True
         return _demo("disk", "Накопители", sec, progress, stop, r)
     disks = inv["disks"]

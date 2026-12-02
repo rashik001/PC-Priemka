@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Приёмка ПК — полноэкранный мастер проверки.
 
-Шаги: характеристики → номер ПК → сверка → автотесты → ручные проверки → вердикт → отчёт на флешку.
+Шаги: характеристики → позиция → сверка с ТЗ → автотесты → ручные проверки → вердикт → отчёт на флешку.
 Управление: Enter — да/дальше, 2 — плохо, S — пропустить, P — выключить. Мышь тоже работает.
 """
 import os
@@ -25,8 +25,11 @@ from util import DEMO, read, run  # noqa: E402
 
 VERSION = "1.1"
 C = {"bg": "#ffffff", "fg": "#1d1d1f", "mut": "#6e6e73", "ok": "#1a7f37", "fail": "#c62828",
-     "warn": "#9a6700", "skip": "#8e8e93", "info": "#0a58ca", "soft": "#f2f2f5", "bar": "#0a58ca"}
-ICON = {"ok": "✔", "fail": "✘", "warn": "✘", "skip": "–", "info": "", "run": "…", "wait": "·"}
+     "warn": "#9a6700", "skip": "#8e8e93", "info": "#0a58ca", "soft": "#f2f2f5", "bar": "#0a58ca",
+     "extra": "#a86b00", "pending": "#8e8e93"}
+ICON = {"ok": "✔", "fail": "✘", "warn": "✘", "skip": "–", "info": "", "run": "…", "wait": "·",
+        "extra": "▲", "pending": "?"}
+BG = {"fail": "#fdecea", "extra": "#fff3cd", "warn": "#fff8e1"}  # фон строк итоговой таблицы
 BAD_REASONS = {
     "display": ["Полосы или битые пиксели", "Неправильные цвета", "Мерцание", "Нет изображения на части экрана", "Другое"],
     "3d": ["Артефакты, мусор на экране", "Рывки, зависания", "Чёрный экран / вылет", "Другое"],
@@ -269,7 +272,7 @@ class App:
             self.batch_warning = ("Флешка недоступна на запись" + (f" ({storage.LAST_ERROR})" if storage.LAST_ERROR else "")
                                   + " — отчёт НЕ будет сохранён. Переподключите флешку: в конце будет кнопка «Сохранить ещё раз».")
         elif acc is None or (not acc.get("error") and not acc.get("batches")):
-            self.batch_warning = "Партия на флешке не задана — сверка со спецификацией не выполняется."
+            self.batch_warning = "Позиции на флешке не заданы — сверка с ТЗ не выполняется."
             acc = None
         elif acc.get("error"):
             self.batch_warning = acc["error"] + " — сверка не выполняется."
@@ -290,7 +293,7 @@ class App:
         pb = next((b for b in self.batches if b["batch_id"] == prev.get("batch_id")), None)
         tk.Frame(fr, bg=C["bg"], height=int(30 * self.s)).pack()
         self.label(fr, f"№{prev['number']:02d}", "huge", C["info"]).pack(anchor="w")
-        self.label(fr, f"Партия: {prev.get('batch_name', '')}\nДата: {prev.get('started', '')[:16]}\n"
+        self.label(fr, f"Позиция: {prev.get('batch_name', '')}\nДата:{prev.get('started', '')[:16]}\n"
                        f"Результат: {prev.get('verdict') or 'проверка не была завершена'}", "text").pack(anchor="w")
         for p in prev.get("problems", [])[:5]:
             self.label(fr, "• " + p, "small", C["fail"]).pack(anchor="w")
@@ -306,114 +309,79 @@ class App:
                 self.pick_batch()
         items = [("Перепроверить  [Enter]", ["return"], C["info"], again)]
         if pb and len(self.batches) > 1:
-            items.append(("Другая партия  [D]", ["d"], C["skip"], lambda: self.pick_batch(keep=prev)))
+            items.append(("Другая позиция  [D]", ["d"], C["skip"], lambda: self.pick_batch(keep=prev)))
         items.append(("Выключить  [P]", ["p"], C["skip"], self.poweroff))
         self.buttons(fr, items)
 
     def pick_batch(self, keep=None):
-        """Несколько партий: сверяем железо с каждой и предлагаем самую похожую."""
-        if len(self.batches) <= 1:
-            self.batch = self.batches[0] if self.batches else NOSPEC
+        """Позицию выбирает оператор. Компьютер сверен со всеми позициями — самая подходящая выделена.
+        Подбор — по характеристикам из ТЗ (ядра, кеш, память…), а не по названию процессора."""
+        if not self.batches:
+            self.batch = NOSPEC
             return self.new_number(keep)
-        shown = self.batches[:9]
-        res = []  # (партия, строки сверки, совпало, не совпало, всего)
-        for bt in shown:
-            rows = specmod.compare(bt.get("spec", {}), self.inv)
-            ok = sum(r["status"] == "ok" for r in rows)
-            bad = sum(r["status"] == "fail" for r in rows)
-            res.append((bt, rows, ok, bad, ok + bad + sum(r["status"] == "warn" for r in rows)))
-        best = min(res, key=lambda x: (x[3], -x[2]))[0]
-
-        # строки таблицы: параметры, которые заданы хоть в одной партии
-        def keyed(rows):
-            seen, out = {}, {}
-            for r in rows:
-                if r["status"] not in ("ok", "fail", "warn"):
-                    continue
-                k = (r["section"], r["param"])
-                seen[k] = seen.get(k, 0) + 1
-                out[k + (seen[k],)] = r
-            return out
-        per = [keyed(x[1]) for x in res]
-        order = []
-        for kd in per:
-            for k in kd:
-                if k not in order:
-                    order.append(k)
-
+        res = []
+        for bt in self.batches:
+            rows = specmod.compare_position(bt, self.inv)
+            res.append((bt, rows, specmod.score(rows)))
+        best = min(res, key=lambda x: (x[2][0], x[2][1], -x[2][2]))[0]
         fr = self.clear()
-        self.header(fr, "Из какой партии этот компьютер?",
-                    "Сверил железо со всеми партиями. Enter — согласиться с выделенной, или нажмите номер партии.")
-        grid = tk.Frame(fr, bg=C["bg"])
-        grid.pack(fill="both", expand=True, pady=(int(18 * self.s), 0))
-        n = len(shown)
-        font = "small" if len(order) <= 10 and n <= 3 else "tiny"
-        full = self.W - int(160 * self.s)
-        w_param, w_act = int(full * 0.17), int(full * (0.25 if n <= 3 else 0.2))
-        w_b = max(int(120 * self.s), (full - w_param - w_act) // n - 12)
-        pad = int(5 * self.s)
-
-        def cell(r, c, text, fg=None, bgc=None, wrap=None, fnt=None):
-            lb = self.label(grid, text, fnt or font, fg, bgc, wrap=wrap or w_b)
-            lb.grid(row=r, column=c, sticky="nsew", padx=1, pady=1, ipadx=pad, ipady=pad)
-            return lb
-
-        cell(0, 0, "Параметр", C["mut"], C["soft"], w_param, "tiny")
-        cell(0, 1, "В этом ПК", C["mut"], C["soft"], w_act, "tiny")
-        for j, (bt, rows, ok, bad, total) in enumerate(res):
+        self.header(fr, "Какая это позиция?", "Компьютер сверен со всеми позициями, самая подходящая выделена. "
+                                             "Выберите позицию: щелчок или цифра на клавиатуре; Enter — выделенная.")
+        if self.batch_warning:
+            self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
+        self.buttons(fr, [(f"Выделенная: {best.get('name', '')[:40]}  [Enter]", ["return", "space"], C["info"],
+                           lambda: self._use_batch(best, keep))])
+        area = self.scroll_area(fr)
+        pad = int(12 * self.s)
+        for j, (bt, rows, (bad, extra, ok, total)) in enumerate(res):
             is_best = bt is best
             bgc = C["info"] if is_best else C["soft"]
-            fg = "#fff" if is_best else C["fg"]
-            info = (f"совпало {ok} из {total}" if total else "спецификация пустая") + ("  ← подходит" if is_best else "")
-            hd = cell(0, 2 + j, f"[{j + 1}]  {bt.get('name', '')}\n{info}", fg, bgc, w_b, font)
-            hd.configure(cursor="hand2")
+            fg, mut = ("#fff", "#dde8ff") if is_best else (C["fg"], C["mut"])
+            card = tk.Frame(area, bg=bgc, padx=pad, pady=int(8 * self.s), cursor="hand2")
+            card.pack(fill="x", pady=int(5 * self.s))
+            key = f"[{j + 1}]  " if j < 9 else ""
+            self.label(card, key + bt.get("name", "") + (f" · {bt['count']} шт." if bt.get("count") else "") +
+                       ("   ← больше всего подходит" if is_best else ""), "text", fg, bgc).pack(anchor="w")
+            info = (f"совпало {ok} из {total}" if total else "характеристики не заданы") + \
+                   (f" · не совпало {bad}" if bad else "") + \
+                   (f" · больше заявленного {extra} (нужно допсоглашение)" if extra else "")
+            self.label(card, info, "small", fg if not bad or is_best else C["fail"], bgc).pack(anchor="w")
+            why = [f"{r['param']}: нужно {r['expected']}, здесь {r['actual']}" for r in rows if r["status"] == "fail"][:3]
+            for w in why:
+                self.label(card, "✘ " + w, "tiny", mut, bgc).pack(anchor="w")
             pick = lambda _e=None, bb=bt: self._use_batch(bb, keep)
-            hd.bind("<Button-1>", pick)
-            self.keys[str(j + 1)] = pick
-        for i, k in enumerate(order, 1):
-            any_row = next(kd[k] for kd in per if k in kd)
-            zebra = C["bg"] if i % 2 else "#f7f7f9"
-            cell(i, 0, f"{k[0]}: {k[1].lower()}", C["mut"], zebra, w_param, "tiny")
-            cell(i, 1, any_row["actual"], C["fg"], zebra, w_act)
-            for j, kd in enumerate(per):
-                r = kd.get(k)
-                if not r:
-                    cell(i, 2 + j, "—  не задано", C["mut"], zebra)
-                    continue
-                st = r["status"]
-                cell(i, 2 + j, f"{ICON[st]}  {r['expected']}", C.get(st, C["fg"]), zebra)
-        if not order:
-            self.label(grid, "В партиях не задано ни одного параметра — выберите партию по названию.",
-                       "text", C["mut"]).grid(row=1, column=0, columnspan=2 + n, sticky="w", pady=20)
-        self.buttons(fr, [(f"Партия «{best.get('name', '')}»  [Enter]", ["return", "space"], C["info"],
-                           lambda: self._use_batch(best, keep))])
+            for w in [card] + card.winfo_children():
+                w.bind("<Button-1>", pick)
+            if j < 9:
+                self.keys[str(j + 1)] = pick
 
     def _use_batch(self, b, keep=None):
         self.batch = b
         self.new_number(keep)
 
     def new_number(self, prev=None):
+        """Номер — для имени отчёта и реестра (наклейки сейчас не печатаем — экран с номером не показываем)."""
         n = prev["number"] if prev else (storage.next_number(self.flash, self.acc) if self.flash else 0)
         self.rep = {
             "app_version": VERSION, "acceptance_id": (self.acc or {}).get("acceptance_id", ""),
             "batch_id": self.batch["batch_id"], "batch_name": self.batch.get("name", ""),
             "number": n, "uid": (prev or {}).get("uid") or uuid.uuid4().hex[:12], "recheck": bool(prev),
-            "serial": hw.short_serial(self.inv), "identity": self.ids, "started": storage.now(),
+            "serial": hw.short_serial(self.inv), "mac": hw.primary_mac(self.inv), "identity": self.ids,
+            "started": storage.now(),
             "finished": "", "verdict": "", "verdict_code": "progress", "spec": self.batch.get("spec", {}),
-            "inventory": self.inv, "compare": [], "tests": [], "manual": [], "problems": [],
+            "reqs": self.batch.get("reqs", []), "inventory": self.inv, "compare": [], "tests": [], "manual": [],
+            "problems": [], "visual": {},
             "screen": {"window": f"{self.W}x{self.H}", "tk_scaling": float(self.root.tk.call("tk", "scaling")),
                        "xrandr": read("/run/priemka-xrandr.txt")[:4000]},
         }
-        self.rep["compare"] = specmod.compare(self.batch.get("spec", {}), self.inv)
+        self.rep["compare"] = specmod.compare_position(self.batch, self.inv)
+        # эталон позиции: первый ПК, прошедший полную проверку. Такие же следующие — без тестов
+        self.reference = None
+        if self.flash and self.batch is not NOSPEC:
+            self.reference = storage.find_reference(self.flash, self.batch["batch_id"], self.rep["uid"])
+        self.plan = []
         self.save()  # номер занят сразу — даже если выключат посреди проверки
-        fr = self.clear()
-        self.label(fr, "Номер этого компьютера", "title", C["mut"]).pack(anchor="center")
-        self.label(fr, f"{n:02d}" if n else "—", "huge", C["info"]).pack(anchor="center")
-        self.label(fr, "Наклейте этот номер на корпус и на коробку", "big").pack(anchor="center")
-        self.label(fr, f"Партия: {self.batch.get('name', '')}", "text", C["mut"]).pack(anchor="center", pady=10)
-        if self.batch_warning:
-            self.label(fr, "⚠ " + self.batch_warning, "text", C["warn"]).pack(anchor="center", pady=10)
-        self.buttons(fr, [("Наклеил — дальше  [Enter]", ["return", "space"], C["info"], self.show_compare)])
+        self.show_compare()
 
     def save(self):
         if self.rep and not self.flash:
@@ -442,17 +410,38 @@ class App:
 
     # ------------------------------------------------------------ 2. сверка
     def show_compare(self):
-        """Сверка пунктами: компонент → его характеристики. Отметки только ✔ / ✘."""
+        """Сверка пунктами: компонент → его характеристики. ✔ совпало, ✘ нет, ▲ больше заявленного (допсоглашение),
+        ? — проверится позже (скорость SSD — тестом, разъёмы — осмотром в конце)."""
         rows = self.rep["compare"]
         fr = self.clear()
         bad = sum(r["status"] == "fail" for r in rows)
-        checked = sum(r["status"] in ("ok", "fail") for r in rows)
-        sub = (f"Совпало {checked - bad} из {checked}" + (f" · не совпало: {bad}" if bad else "")) \
-            if checked else "Спецификация не задана — показаны только характеристики"
-        self.header(fr, "Сверка характеристик", sub)
+        extra = sum(r["status"] == "extra" for r in rows)
+        checked = sum(r["status"] in ("ok", "fail", "extra") for r in rows)
+        sub = (f"Совпало {checked - bad - extra} из {checked}" + (f" · не совпало: {bad}" if bad else "") +
+               (f" · больше заявленного: {extra} (допсоглашение)" if extra else "")) \
+            if checked else "ТЗ не задано — показаны только характеристики"
+        self.header(fr, "Сверка с ТЗ: " + self.batch.get("name", "")[:50], sub)
+        if self.batch_warning:
+            self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
+        # эталон позиции
+        ref, diff = self.reference, None
+        items = [("Дальше — тесты  [Enter]", ["return", "space"], C["info"], self.start_tests),
+                 ("Без тестов  [F]", ["f"], C["skip"], self.to_end)]
+        if ref:
+            diff = specmod.components_diff(ref.get("inventory") or {}, self.inv)
+            if not diff:
+                self.label(fr, f"✔ Комплектующие такие же, как у эталона №{ref['number']:02d} (прошёл полную проверку "
+                               f"{ref.get('started', '')[:10]}) — тесты не нужны.", "small", C["ok"]).pack(anchor="w", pady=(6, 0))
+                items = [("Дальше без тестов  [Enter]", ["return", "space"], C["info"], self.use_reference),
+                         ("Всё равно провести тесты  [T]", ["t"], C["skip"], self.start_tests)]
+            else:
+                self.label(fr, f"⚠ Отличается от эталона №{ref['number']:02d} — нужна полная проверка: " +
+                           "; ".join(f"{k}: {a} → {b}" for k, a, b in diff), "small", C["warn"]).pack(anchor="w", pady=(6, 0))
+        elif self.batch is not NOSPEC:
+            self.label(fr, "Первый ПК позиции — полная проверка. Он станет эталоном: следующие ПК с такими же "
+                           "комплектующими пройдут без тестов.", "small", C["mut"]).pack(anchor="w", pady=(6, 0))
         # кнопки — первыми и внизу: всегда видны, сколько бы ни было строк
-        self.buttons(fr, [("Дальше — тесты  [Enter]", ["return", "space"], C["info"], self.start_tests),
-                          ("Без тестов — к итогу  [F]", ["f"], C["skip"], self.finish)])
+        self.buttons(fr, items)
         grid = self.scroll_area(fr)
         sections = []
         for r in rows:
@@ -463,25 +452,87 @@ class App:
         for i, h in enumerate(["", "", "Заявлено", "По факту"]):
             self.label(grid, h, "tiny", C["mut"]).grid(row=0, column=i + 1, sticky="w", padx=6)
         j = 1
-        for name, items in sections:
-            st = "fail" if any(r["status"] == "fail" for r in items) else \
-                ("ok" if any(r["status"] == "ok" for r in items) else "")
+        for name, its in sections:
+            sts = {r["status"] for r in its}
+            st = next((s for s in ("fail", "extra", "ok") if s in sts), "")
             self.label(grid, ICON.get(st, ""), font, C.get(st)).grid(row=j, column=0, sticky="nw", padx=4,
                                                                      pady=(pad * 3, 0))
             self.label(grid, name, "text").grid(row=j, column=1, columnspan=4, sticky="w", pady=(pad * 3, 0))
             j += 1
-            for r in items:
-                s = r["status"] if r["status"] in ("ok", "fail") else ""
+            for r in its:
+                s = r["status"] if r["status"] in ("ok", "fail", "extra", "pending") else ""
                 col = C.get(s, C["fg"])
                 self.label(grid, ICON.get(s, ""), font, col).grid(row=j, column=1, sticky="nw", padx=(30, 4))
-                self.label(grid, r["param"], font, C["mut"]).grid(row=j, column=2, sticky="nw", padx=6)
-                self.label(grid, r["expected"], font, wrap=int(self.W * 0.2)).grid(row=j, column=3, sticky="nw", padx=6)
+                self.label(grid, r["param"], font, C["mut"], wrap=int(self.W * 0.3)).grid(row=j, column=2, sticky="nw", padx=6)
+                self.label(grid, r["expected"], font, wrap=int(self.W * 0.16)).grid(row=j, column=3, sticky="nw", padx=6)
                 act = r["actual"] + (f"  — {r['note']}" if r.get("note") else "")
-                self.label(grid, act, font, col if s == "fail" else C["fg"],
-                           wrap=int(self.W * 0.42)).grid(row=j, column=4, sticky="nw", padx=6)
+                self.label(grid, act, font, col if s in ("fail", "extra", "pending") else C["fg"],
+                           wrap=int(self.W * 0.3)).grid(row=j, column=4, sticky="nw", padx=6)
                 j += 1
-        for i, wdt in enumerate([3, 4, 12, 22, 40]):
+        for i, wdt in enumerate([3, 4, 12, 14, 30]):
             grid.columnconfigure(i, minsize=int(wdt * 14 * self.s))
+
+    def use_reference(self):
+        """Такой же ПК, как эталон позиции: тесты не проводим, результаты замеров — по эталону."""
+        ref = self.reference
+        self.rep["reference"] = ref["number"]
+        self.rep["reference_uid"] = ref.get("uid")
+        self.rep["tests"] = [{"key": "ref", "title": "Тесты работоспособности", "status": "ok",
+                              "summary": f"не проводились: комплектующие как у эталона №{ref['number']:02d}, "
+                                         f"он прошёл полную проверку", "details": [], "data": {}}]
+        self.rep["manual"] = []
+        self.save()
+        self.to_end()
+
+    def to_end(self):
+        """Перед итогом — осмотр того, что видно только глазами (разъёмы, кнопки, блок питания)."""
+        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        if vis and not self.rep.get("visual_done"):
+            return self.visual_check(vis)
+        self.finish()
+
+    def visual_check(self, vis):
+        fr = self.clear()
+        self.header(fr, "Осмотр корпуса", "Сверьте с ТЗ то, что видно только глазами. Отметьте строки, где не так; "
+                                         "неотмеченные считаются «как заявлено».")
+        self.rep.setdefault("visual", {})
+
+        def done():
+            for q in vis:
+                self.rep["visual"].setdefault(q["id"], "ok")
+            self.rep["visual_done"] = True
+            self.finish()
+        self.buttons(fr, [("Готово — к итогу  [Enter]", ["return"], C["info"], done)])
+        grid = self.scroll_area(fr)
+        font, cell = "small", dict(sticky="nsew", padx=2, pady=2, ipadx=int(8 * self.s), ipady=int(4 * self.s))
+        for c, h in enumerate(["Что проверить", "Заявлено", "По факту"]):
+            self.label(grid, h, "tiny", C["mut"], "#e8e8ed").grid(row=0, column=c, columnspan=1 if c < 2 else 3, **cell)
+        for i, q in enumerate(vis, 1):
+            conds = q.get("conds") or []
+            ops = {cd[0] for cd in conds}
+            if ops & {">=", ">"}:
+                opts = [("Как заявлено", "ok"), ("Больше", "extra"), ("Меньше / нет", "fail")]
+            elif ops & {"yes", "no"}:
+                opts = [("Есть" if "yes" in ops else "Нет", "ok"), ("Нет" if "yes" in ops else "Есть", "fail")]
+            else:
+                opts = [("Соответствует", "ok"), ("Не соответствует", "fail")]
+            zebra = C["bg"] if i % 2 else "#f7f7f9"
+            self.label(grid, q.get("name", ""), font, C["fg"], zebra, wrap=int(self.W * 0.38)).grid(row=i, column=0, **cell)
+            self.label(grid, q.get("raw", ""), font, C["fg"], zebra, wrap=int(self.W * 0.14)).grid(row=i, column=1, **cell)
+            btns = []
+
+            def paint(qid=q["id"], bl=btns):
+                cur = self.rep["visual"].get(qid)
+                for b, val in bl:
+                    on = cur == val
+                    b.configure(bg=C[val] if on else C["soft"], fg="#fff" if on else C["fg"])
+            for c, (text, val) in enumerate(opts):
+                b = self.label(grid, text, font, C["fg"], C["soft"], cursor="hand2")
+                b.grid(row=i, column=2 + c, **cell)
+                b.bind("<Button-1>", lambda _e, qid=q["id"], v=val, p=paint: (self.rep["visual"].__setitem__(qid, v), p()))
+                btns.append((b, val))
+            paint()
+        grid.columnconfigure(0, weight=1)
 
     # ------------------------------------------------------------ 3. автотесты
     def start_tests(self):
@@ -518,7 +569,7 @@ class App:
             if k not in done and cfg.get(k, k != "sound"):
                 self.rep["manual"].append(sk(k, t))
         self.manual_plan = []
-        self.finish()
+        self.to_end()
 
     def run_test(self, i):
         if i >= len(self.plan):
@@ -596,7 +647,7 @@ class App:
     def manual_next(self):
         self.save()
         if not self.manual_plan:
-            return self.finish()
+            return self.to_end()
         self.manual_plan.pop(0)()
 
     def ask(self, key, title, question, hint=None):
@@ -785,13 +836,32 @@ class App:
                           ("Пропустить все  [A]", ["a"], C["skip"], self.skip_rest)])
 
     # ------------------------------------------------------------ 5. итог
+    def measured(self):
+        """Замеры для сверки с ТЗ (скорость SSD): из своего теста накопителей или — без тестов — у эталона."""
+        src, rep = "", self.rep
+        if self.rep.get("reference") and self.reference:
+            rep, src = self.reference, f"по эталону №{self.reference['number']:02d}"
+        t = next((x for x in rep.get("tests", []) if x.get("key") == "disk"), None)
+        data = (t or {}).get("data") or {}
+        ssd = {d["dev"] for d in (rep.get("inventory") or self.inv).get("disks", []) if d.get("kind") in ("NVMe", "SSD")}
+        rd = [v.get("read_mbps") for k, v in data.items() if k in ssd and isinstance(v, dict) and v.get("read_mbps")]
+        wr = [v.get("write_mbps") for k, v in data.items() if k in ssd and isinstance(v, dict) and v.get("write_mbps")]
+        return {"ssd_read_mbps": max(rd) if rd else None, "ssd_write_mbps": max(wr) if wr else None,
+                "src": src if rd or wr else "", "final": True}
+
     def verdict(self):
-        probs, codes = [], []
+        if self.rep.get("reqs"):  # пересверить с ТЗ: теперь есть замеры и осмотр
+            self.rep["compare"] = specmod.compare_reqs(self.rep["reqs"], self.inv, self.measured(), self.rep.get("visual"))
+        probs, codes, extra = [], [], []
         for r in self.rep["compare"]:
+            if r["status"] == "pending":  # осмотр пропущен
+                r["status"], r["note"] = "warn", "не проверено"
             if r["status"] in ("fail", "warn"):
                 codes.append(r["status"])
                 probs.append(f"{r['section']} — {r['param'].lower()}: " +
                              (r["note"] if r.get("note") else f"заявлено {r['expected']}, по факту {r['actual']}"))
+            elif r["status"] == "extra":
+                extra.append(f"{r['param']}: заявлено {r['expected']}, по факту {r['actual']}")
         for t in self.rep["tests"] + self.rep["manual"]:
             if t["status"] in ("fail", "warn", "skip"):
                 codes.append(t["status"])
@@ -804,8 +874,14 @@ class App:
         if self.rep.get("operator_note"):  # комментарий не меняет вердикт, но виден в сводке и акте
             probs.append("Комментарий оператора: " + self.rep["operator_note"])
         self.rep["verdict_code"] = code
-        self.rep["verdict"] = {"ok": "ГОДЕН", "warn": "ГОДЕН С ЗАМЕЧАНИЯМИ", "fail": "НЕ ГОДЕН"}[code]
+        self.rep["agreement"] = extra  # больше заявленного — годен, но нужно допсоглашение
+        self.rep["verdict"] = {"ok": "ГОДЕН", "warn": "ГОДЕН С ЗАМЕЧАНИЯМИ", "fail": "НЕ ГОДЕН"}[code] + \
+            (" · НУЖНО ДОПСОГЛАШЕНИЕ" if extra and code != "fail" else "")
         self.rep["problems"] = probs
+        # полная проверка (все тесты, ничего не пропущено) — этот ПК может быть эталоном позиции
+        done = {t["key"] for t in self.rep["tests"] if t["status"] != "skip"}
+        self.rep["full_tests"] = bool(self.plan) and not self.rep.get("reference") and \
+            all(k in done for k, _t, _f in self.plan)
 
     def verdict_rows(self):
         """Итог таблицей: (отметка, что проверяли, результат). Сначала сверка по компонентам, потом тесты."""
@@ -859,7 +935,7 @@ class App:
         font, j = "small", 0
         head_bg, red_bg = "#e8e8ed", "#fdecea"
         cell = dict(sticky="nsew", padx=1, pady=1, ipadx=int(8 * self.s), ipady=int(3 * self.s))
-        w_exp, w_act = int(self.W * 0.24), int(self.W * 0.30)
+        w_par, w_exp, w_act = int(self.W * 0.30), int(self.W * 0.17), int(self.W * 0.27)
 
         def title(text):
             nonlocal j
@@ -874,20 +950,23 @@ class App:
                 self.label(tbl, text, "tiny", C["mut"], head_bg).grid(row=j, column=col, columnspan=span, **cell)
             j += 1
 
-        rows = [r for r in self.rep["compare"] if r["status"] in ("ok", "fail")]
+        rows = [r for r in self.rep["compare"] if r["status"] in ("ok", "fail", "extra", "warn")]
         if rows:
-            bad = sum(r["status"] == "fail" for r in rows)
-            title("Сверка характеристик" + (f" — не совпало {bad} из {len(rows)}" if bad else " — всё совпадает"))
+            bad = sum(r["status"] in ("fail", "warn") for r in rows)
+            ext = sum(r["status"] == "extra" for r in rows)
+            title(("Сверка с ТЗ" if self.rep.get("reqs") else "Сверка характеристик") +
+                  (f" — не совпало {bad} из {len(rows)}" if bad else " — всё соответствует") +
+                  (f" · больше заявленного {ext} — нужно допсоглашение" if ext else ""))
             header([("", 1), ("Компонент", 1), ("Параметр", 1), ("Заявлено", 1), ("По факту", 1)])
             prev = None
             for r in rows:
-                fail = r["status"] == "fail"
-                bg = red_bg if fail else C["bg"]
-                fg = C["fail"] if fail else C["fg"]
-                self.label(tbl, ICON[r["status"]], font, C[r["status"]], bg).grid(row=j, column=0, **cell)
+                st = r["status"]
+                bg = BG.get(st, C["bg"])
+                fg = C["fail"] if st in ("fail", "warn") else C["extra"] if st == "extra" else C["fg"]
+                self.label(tbl, ICON[st], font, C[st], bg).grid(row=j, column=0, **cell)
                 self.label(tbl, r["section"] if r["section"] != prev else "", font, C["fg"], bg).grid(
                     row=j, column=1, **cell)
-                self.label(tbl, r["param"], font, C["mut"], bg).grid(row=j, column=2, **cell)
+                self.label(tbl, r["param"], font, C["mut"], bg, wrap=w_par).grid(row=j, column=2, **cell)
                 self.label(tbl, r["expected"], font, C["fg"], bg, wrap=w_exp).grid(row=j, column=3, **cell)
                 act = r["actual"] + (f"\n{r['note']}" if r.get("note") else "")
                 self.label(tbl, act, font, fg, bg, wrap=w_act).grid(row=j, column=4, **cell)
@@ -902,9 +981,9 @@ class App:
                 fg = C["ok"] if s == "ok" else (C["fail"] if s == "fail" else C["info"] if st == "note" else C["mut"])
                 bg = red_bg if s == "fail" else C["bg"]
                 self.label(tbl, ICON.get(s, ""), font, fg, bg).grid(row=j, column=0, **cell)
-                self.label(tbl, what, font, C["fg"], bg).grid(row=j, column=1, **cell)
+                self.label(tbl, what, font, C["fg"], bg, wrap=int(self.W * 0.14)).grid(row=j, column=1, **cell)
                 self.label(tbl, txt, font, fg if (s == "fail" and not lst) or st == "note" else C["fg"], bg,
-                           wrap=w_exp + w_act).grid(row=j, column=2, columnspan=3, **cell)
+                           wrap=w_par + w_exp + w_act).grid(row=j, column=2, columnspan=3, **cell)
                 j += 1
         tbl.columnconfigure(1, minsize=int(150 * self.s))
         tbl.columnconfigure(2, minsize=int(150 * self.s))

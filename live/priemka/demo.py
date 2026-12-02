@@ -3,7 +3,7 @@
 
 def inventory():
     return {
-        "cpu": {"model": "Intel(R) Core(TM) i5-14400F", "cores": 10, "threads": 16, "sockets": 1, "max_mhz": 4700},
+        "cpu": {"model": "Intel(R) Core(TM) i5-14400F", "cores": 10, "threads": 16, "sockets": 1, "max_mhz": 4700, "base_mhz": 2500, "l3_mb": 20},
         "ram": {"total_gb": 16, "visible_gb": 15.5, "type": "DDR5", "speed": 5600, "configured_speed": 4800,
                 "vendors": ["Kingston"],
                 "modules": [
@@ -22,9 +22,9 @@ def inventory():
                    "pcie": {"gen": 4, "width": 4, "gen_max": 4, "width_max": 4, "slot_gen": 4, "slot_width": 4},
                    "smart": {"available": True, "passed": True, "hours": 0, "temp": 38, "percentage_used": 0,
                              "media_errors": 0, "critical_warning": 0, "written_gb": 0}}],
-        "board": {"vendor": "ASUSTeK COMPUTER INC.", "model": "PRIME B760M-A", "serial": "MB-DEMO-0001",
+        "board": {"vendor": "ASUSTeK COMPUTER INC.", "model": "PRIME B760M-A",
                   "system_vendor": "System manufacturer", "system_model": "System Product Name",
-                  "system_serial": "PC4F2A91", "uuid": "8a1b2c3d-0000-1111-2222-333344445555",
+                  "system_serial": "System Serial Number", "uuid": "8a1b2c3d-0000-1111-2222-333344445555",
                   "bios": "1820", "bios_date": "09/12/2026", "chassis_serial": ""},
         "optical": [{"dev": "sr0", "vendor": "HL-DT-ST", "model": "DVDRAM GH24NSD5", "firmware": "LS00",
                      "usb": False}],
@@ -32,6 +32,8 @@ def inventory():
                      "driver": "r8169", "kind": "Ethernet", "model": "Realtek RTL8125 2.5GbE Controller", "usb": False},
                     {"name": "wlp5s0", "mac": "c8:94:02:ab:cd:ef", "link": False, "speed": 0, "wifi": True,
                      "driver": "iwlwifi", "kind": "Wi-Fi", "model": "Intel Wi-Fi 6E AX211", "usb": False}],
+        "audio": [{"pci": "0000:00:1f.3", "model": "Intel Raptor Lake High Definition Audio Controller", "hdmi": False},
+                  {"pci": "0000:01:00.1", "model": "NVIDIA Device 22eb", "hdmi": True}],
         "secure_boot": True, "kernel": "demo",
         "nvidia_driver": {"loaded": True, "version": "615.71.09", "errors": [], "needed": True},
     }
