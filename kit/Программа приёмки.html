@@ -748,12 +748,17 @@ const SHORT = {cpu_cores: "ядер", cpu_l3_mb: "L3", cpu_base_ghz: "часто
                ssd_total_gb: "SSD", gpu_vram_gb: "видеопамять", gpu_discrete: "видеокарта"};
 function reqSummary(b) {
   const q = b.reqs || [], auto = q.filter(x => x.key).length;
-  const main = q.filter(x => SHORT[x.key]).map(x => `${SHORT[x.key]} ${x.raw.replace(/ (Штука|Гигабайт|Мегабайт|Гигагерц)$/, (m, u) => ({Гигабайт: " ГБ", Мегабайт: " МБ", Гигагерц: " ГГц"}[u] || ""))}`);
+  const main = q.filter(x => SHORT[x.key]).map(x => `${SHORT[x.key]} ${shortUnits(x.raw).replace(/ шт\.$/, "")}`);
   return [b.ktru, `требований ${q.length}: авто ${auto}, осмотр ${q.length - auto}`, ...main].filter(Boolean).join(" · ");
 }
+// «≥ 2.5 Гигагерц» → «≥ 2,5 ГГц», «≥ 6 Штука» → «≥ 6 шт.» — так же, как на флешке
+const UNITS = [[/мегабайт\S* в секунду/gi, "МБ/с"], [/гигабайт\S* в секунду/gi, "ГБ/с"], [/мегатранзакц\S* в секунду/gi, "МТ/с"],
+  [/терабайт\S*/gi, "ТБ"], [/гигабайт\S*/gi, "ГБ"], [/мегабайт\S*/gi, "МБ"], [/килобайт\S*/gi, "КБ"], [/гигагерц\S*/gi, "ГГц"],
+  [/мегагерц\S*/gi, "МГц"], [/ватт\S*/gi, "Вт"], [/штук\S*/gi, "шт."]];
+const shortUnits = s => UNITS.reduce((a, [re, u]) => a.replace(re, u), String(s || "")).replace(/(\d)\.(\d)/g, "$1,$2");
 function reqTable(reqs) {
   return `<table><tr><th>Характеристика</th><th>Значение</th><th>Проверка</th></tr>` + reqs.map(q => `<tr><td>${esc(q.name)}</td>
-    <td style="white-space:nowrap">${esc(q.raw)}</td><td>${q.key ? `<span class="pill" style="background:#e6f4ea;color:#14532d">авто</span>`
+    <td style="white-space:nowrap">${esc(shortUnits(q.raw))}</td><td>${q.key ? `<span class="pill" style="background:#e6f4ea;color:#14532d">авто</span>`
     : `<span class="pill">осмотр</span>`}</td></tr>`).join("") + "</table>";
 }
 $("loadTZ").onclick = () => {
@@ -919,7 +924,7 @@ function renderAct() {
 function pageSize(sz) { let el = $("pageSize"); if (!el) { el = document.createElement("style"); el.id = "pageSize"; document.head.appendChild(el); }
   el.textContent = `@media print{@page{size:${sz}}}`; }
 function specText(s, b) {
-  if (b?.reqs) return b.reqs.map(q => `${q.name}: ${q.raw}`).join("; ");
+  if (b?.reqs) return b.reqs.map(q => `${q.name}: ${shortUnits(q.raw)}`).join("; ");
   if (!s) return "не задана";
   const p = [];
   if (s.cpu?.model) p.push(s.cpu.model);

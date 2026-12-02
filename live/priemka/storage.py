@@ -180,6 +180,17 @@ def find_reference(root, batch_id, uid=None):
     return best
 
 
+def find_inspected(root, batch_id, uid=None):
+    """ПК этой позиции, у которого оператор сам провёл осмотр корпуса (самый ранний)."""
+    best = None
+    for r in all_reports(root):
+        if r.get("batch_id") != batch_id or r.get("uid") == uid or not r.get("visual_done") or r.get("visual_from"):
+            continue
+        if best is None or r.get("number", 0) < best.get("number", 0):
+            best = r
+    return best
+
+
 def next_number(root, acc):
     """Номера сквозные на всю приёмку — на складе №07 один, в какой бы партии он ни был."""
     ids = batch_ids(acc)

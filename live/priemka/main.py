@@ -143,7 +143,7 @@ class App:
         k = (ev.keysym or "").lower()
         alias = {"kp_enter": "return", "space": "space", "escape": "escape", "kp_1": "1", "kp_2": "2",
                  "kp_3": "3", "kp_4": "4", "kp_5": "5", "kp_6": "6", "kp_7": "7", "kp_8": "8", "kp_9": "9", "cyrillic_ery": "s", "cyrillic_ze": "p",
-                 "cyrillic_ka": "r", "cyrillic_ve": "d", "cyrillic_es": "c", "cyrillic_ef": "a"}
+                 "cyrillic_ka": "r", "cyrillic_shcha": "o", "cyrillic_ve": "d", "cyrillic_es": "c", "cyrillic_ef": "a"}
         k = alias.get(k, k)
         fn = self.keys.get(k)
         if fn:
@@ -488,21 +488,51 @@ class App:
         """Перед итогом — осмотр того, что видно только глазами (разъёмы, кнопки, блок питания)."""
         vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
         if vis and not self.rep.get("visual_done"):
-            return self.visual_check(vis)
+            # осмотр — один раз на позицию: следующие ПК берут результат первого осмотренного
+            src = storage.find_inspected(self.flash, self.batch["batch_id"], self.rep["uid"]) if self.flash else None
+            if not src:
+                return self.visual_check(vis)
+            ids = {q["id"] for q in vis}
+            self.rep["visual"] = {k: v for k, v in (src.get("visual") or {}).items() if k in ids}
+            for q in vis:
+                self.rep["visual"].setdefault(q["id"], "ok")
+            self.rep["visual"]["_src"] = f"по осмотру №{src['number']:02d}"
+            self.rep["visual_from"] = src["number"]
+            self.rep["visual_done"] = True
         self.finish()
+
+    def reinspect(self):
+        """Осмотреть этот ПК самому, а не брать результат первого ПК позиции."""
+        self.rep["visual"], self.rep["visual_done"] = {}, False
+        self.rep.pop("visual_from", None)
+        self.to_end_own()
+
+    def to_end_own(self):
+        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        self.visual_check(vis)
 
     def visual_check(self, vis):
         fr = self.clear()
         self.header(fr, "Осмотр корпуса", "Сверьте с ТЗ то, что видно только глазами. Отметьте строки, где не так; "
-                                         "неотмеченные считаются «как заявлено».")
+                                         "неотмеченные считаются «как заявлено». Осмотр нужен один раз на позицию — "
+                                         "следующие ПК возьмут этот результат.")
         self.rep.setdefault("visual", {})
+        self.rep["visual"].pop("_src", None)
+        painters = []
+
+        def all_ok():
+            for q in vis:
+                self.rep["visual"][q["id"]] = "ok"
+            for p in painters:
+                p()
 
         def done():
             for q in vis:
                 self.rep["visual"].setdefault(q["id"], "ok")
             self.rep["visual_done"] = True
             self.finish()
-        self.buttons(fr, [("Готово — к итогу  [Enter]", ["return"], C["info"], done)])
+        self.buttons(fr, [("Готово — к итогу  [Enter]", ["return"], C["info"], done),
+                          ("✔ Всё как заявлено  [A]", ["a"], C["ok"], all_ok)])
         grid = self.scroll_area(fr)
         font, cell = "small", dict(sticky="nsew", padx=2, pady=2, ipadx=int(8 * self.s), ipady=int(4 * self.s))
         for c, h in enumerate(["Что проверить", "Заявлено", "По факту"]):
@@ -518,7 +548,7 @@ class App:
                 opts = [("Соответствует", "ok"), ("Не соответствует", "fail")]
             zebra = C["bg"] if i % 2 else "#f7f7f9"
             self.label(grid, q.get("name", ""), font, C["fg"], zebra, wrap=int(self.W * 0.38)).grid(row=i, column=0, **cell)
-            self.label(grid, q.get("raw", ""), font, C["fg"], zebra, wrap=int(self.W * 0.14)).grid(row=i, column=1, **cell)
+            self.label(grid, specmod.short_units(q.get("raw", "")), font, C["fg"], zebra, wrap=int(self.W * 0.14)).grid(row=i, column=1, **cell)
             btns = []
 
             def paint(qid=q["id"], bl=btns):
@@ -532,6 +562,7 @@ class App:
                 b.bind("<Button-1>", lambda _e, qid=q["id"], v=val, p=paint: (self.rep["visual"].__setitem__(qid, v), p()))
                 btns.append((b, val))
             paint()
+            painters.append(paint)
         grid.columnconfigure(0, weight=1)
 
     # ------------------------------------------------------------ 3. автотесты
@@ -922,6 +953,8 @@ class App:
                 ("Перезагрузить  [R]", ["r"], "#444", self.reboot)]
         if not ok_saved:
             btns.insert(0, ("Сохранить ещё раз  [S]", ["s"], "#b00", self.save_again))
+        if self.rep.get("visual_from"):
+            btns.append((f"Осмотреть самому  [O]", ["o"], "#444", self.reinspect))
         self.buttons(fr, btns)
         self.label(fr, saved + "   Выключите ПК кнопкой ниже, вставьте флешку в следующий компьютер.",
                    "tiny", "#fff", bgc=col, wrap=int(self.W * 0.9)).pack(side="bottom", anchor="w", pady=(8, 0))

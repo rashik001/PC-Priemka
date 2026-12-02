@@ -258,69 +258,98 @@ def _disks_text(ds):
     return ", ".join(f"{d['kind']} {d['size_gb']} ГБ" for d in ds) or "нет"
 
 
-def actual(key, inv, measured=None):
-    """(значение для сравнения, текст «по факту»). Значение None — не определено/не измерено."""
+UNITS = [  # единицы ТЗ → короткие, как в колонке «По факту»
+    (r"мегабайт\w* в секунду", "МБ/с"), (r"гигабайт\w* в секунду", "ГБ/с"), (r"мегатранзакц\w* в секунду", "МТ/с"),
+    (r"терабайт\w*", "ТБ"), (r"гигабайт\w*", "ГБ"), (r"мегабайт\w*", "МБ"), (r"килобайт\w*", "КБ"),
+    (r"гигагерц\w*", "ГГц"), (r"мегагерц\w*", "МГц"), (r"ватт\w*", "Вт"), (r"штук\w*", "шт."),
+]
+
+
+def short_units(s):
+    """«≥ 2.5 Гигагерц» → «≥ 2,5 ГГц», «≥ 6 Штука» → «≥ 6 шт.», «≥ 3900 Мегабайт в секунду» → «≥ 3900 МБ/с»."""
+    s = str(s or "")
+    for pat, rep in UNITS:
+        s = re.sub(r"(?i)\b" + pat, rep, s)
+    s = re.sub(r"(\d)\.(\d)", r"\1,\2", s)
+    return re.sub(r">=", "≥", re.sub(r"<=", "≤", s)).strip()
+
+
+def _num(v, unit):
+    return f"{_g(round(v, 2))}".replace(".", ",") + f" {unit}"
+
+
+def _yes(v, detail=""):
+    return ("Да" if v else "Нет") + (f" ({detail})" if detail else "")
+
+
+def _size(gb, tb=False):
+    return _num(gb / 1000, "ТБ") if tb else _num(gb, "ГБ")
+
+
+def actual(key, inv, measured=None, tb=False):
+    """(значение для сравнения, текст «по факту» в тех же единицах, что и «заявлено»). None — не определено."""
     c, r = inv.get("cpu", {}), inv.get("ram", {})
     mods = r.get("modules") or []
     gp = inv.get("gpus", [])
     disc = [g for g in gp if not g.get("integrated")]
     m = measured or {}
     if key == "cpu_cores":
-        return c.get("cores") or None, f"{c.get('cores')} · {c.get('model', '')}"
+        return c.get("cores") or None, _num(c.get("cores") or 0, "шт.")
     if key == "cpu_threads":
-        return c.get("threads") or None, str(c.get("threads"))
-    if key == "cpu_base_ghz":
-        v = (c.get("base_mhz") or 0) / 1000
-        return (round(v, 2), f"{_ghz(v)} ГГц") if v else (None, "не определена")
-    if key == "cpu_boost_ghz":
-        v = (c.get("max_mhz") or 0) / 1000
-        return (round(v, 2), f"до {_ghz(v)} ГГц") if v else (None, "не определена")
+        return c.get("threads") or None, _num(c.get("threads") or 0, "шт.")
+    if key in ("cpu_base_ghz", "cpu_boost_ghz"):
+        v = (c.get("base_mhz" if key == "cpu_base_ghz" else "max_mhz") or 0) / 1000
+        return (round(v, 2), _num(round(v, 2), "ГГц")) if v else (None, "не определена")
     if key == "cpu_l3_mb":
         v = c.get("l3_mb") or 0
-        return (v, f"{_g(v)} МБ") if v else (None, "не определён")
+        return (v, _num(v, "МБ")) if v else (None, "не определён")
     if key == "cpu_igpu":
         ig = [g for g in gp if g.get("integrated")]
         if ig:
-            return True, ig[0]["name"]
+            return True, _yes(True, ig[0]["name"])
         nogfx = re.search(r"\d(k?f)\b", c.get("model", "").lower())
-        return False, "не найден" + (" (процессор без графики)" if nogfx else " (отключён в BIOS?)")
+        return False, _yes(False, "процессор без графики" if nogfx else "не найден — отключён в BIOS?")
     if key == "ram_total_gb":
-        return r.get("total_gb") or None, f"{_g(r.get('total_gb', 0))} ГБ"
+        return r.get("total_gb") or None, _num(r.get("total_gb") or 0, "ГБ")
     if key == "ram_module_gb":
         if not mods:
             return None, "не определён"
         sizes = [x.get("size_gb") or 0 for x in mods]
-        return min(sizes), f"{len(sizes)} шт. · " + " + ".join(f"{_g(s)} ГБ" for s in sizes)
+        txt = _num(min(sizes), "ГБ") if len(set(sizes)) == 1 else "наименьший " + _num(min(sizes), "ГБ")
+        return min(sizes), f"{txt} ({len(sizes)} шт.)"
     if key == "ram_modules":
-        return len(mods) or None, str(len(mods))
+        return len(mods) or None, _num(len(mods), "шт.")
     if key == "ram_type":
         return r.get("type") or None, r.get("type") or "не определён"
     if key == "ram_speed":
-        return r.get("speed") or None, f"{r.get('speed')} МТ/с" if r.get("speed") else "не определена"
+        return r.get("speed") or None, _num(r["speed"], "МТ/с") if r.get("speed") else "не определена"
     if key in MEASURED:
         v = m.get(key)
         src = f" ({m['src']})" if m.get("src") else ""
-        return (v, f"{v} МБ/с{src}") if v else (None, "не измерено" + src)
+        return (v, _num(v, "МБ/с") + src) if v else (None, "не измерено" + src)
     if key == "ssd_iface":
         ds = _ssd(inv)
-        txt = ", ".join(d["kind"] + (f" {link_text(d)}" if link_text(d) else "") for d in ds) or "нет SSD"
-        return ("PCIe NVMe" if any(d["kind"] == "NVMe" for d in ds) else "SATA" if ds else None), txt
+        nv = [d for d in ds if d["kind"] == "NVMe"]
+        txt = (link_text(nv[0]) or "PCIe") if nv else (f"SATA ({ds[0]['kind']})" if ds else "нет SSD")
+        return ("PCIe NVMe" if nv else "SATA" if ds else None), txt.split(" (")[0] if nv else txt
     if key == "m2_count":
-        return len(_nvme(inv)), _disks_text(_nvme(inv))
+        return len(_nvme(inv)), _num(len(_nvme(inv)), "шт.")
     if key == "m2_total_gb":
-        return sum(d["size_gb"] for d in _nvme(inv)), _disks_text(_nvme(inv))
+        return sum(d["size_gb"] for d in _nvme(inv)), _size(sum(d["size_gb"] for d in _nvme(inv)), tb)
     if key == "ssd_count":
-        return len(_ssd(inv)), _disks_text(_ssd(inv))
+        return len(_ssd(inv)), _num(len(_ssd(inv)), "шт.")
     if key == "ssd_total_gb":
-        return sum(d["size_gb"] for d in _ssd(inv)), _disks_text(_ssd(inv))
+        return sum(d["size_gb"] for d in _ssd(inv)), _size(sum(d["size_gb"] for d in _ssd(inv)), tb)
     if key in ("hdd_count", "hdd_total_gb"):
         h = [d for d in inv.get("disks", []) if d.get("kind") == "HDD"]
-        return (len(h) if key == "hdd_count" else sum(d["size_gb"] for d in h)), _disks_text(h)
+        if key == "hdd_count":
+            return len(h), _num(len(h), "шт.")
+        return sum(d["size_gb"] for d in h), _size(sum(d["size_gb"] for d in h), tb)
     if key == "gpu_discrete":
-        return bool(disc), ", ".join(g["name"] for g in disc) or "нет"
+        return bool(disc), _yes(bool(disc), ", ".join(g["name"] for g in disc))
     if key == "gpu_vram_gb":
         v = max([g.get("vram_gb") or 0 for g in disc] or [0])
-        return (v, f"{_g(v)} ГБ · {disc[0]['name']}") if v else (None, "не определена" if disc else "нет видеокарты")
+        return (v, _num(v, "ГБ")) if v else (None, "не определена" if disc else "нет видеокарты")
     if key == "gpu_mem_type":
         if not disc:
             return None, "нет видеокарты"
@@ -328,16 +357,16 @@ def actual(key, inv, measured=None):
         return (t or None), (t + ("" if disc[0].get("mem_type") else " (по модели карты)")) if t else "не определён"
     if key == "audio":
         a = [x for x in inv.get("audio", []) if not x.get("hdmi")]
-        return bool(a), ", ".join(x["model"] for x in a) or "не найден"
+        return bool(a), _yes(bool(a))
     if key == "rj45_count":
         w = [n for n in inv.get("network", []) if not n.get("wifi") and not n.get("usb")]
-        return len(w), "; ".join(n.get("model") or "адаптер" for n in w) or "нет"
+        return len(w), _num(len(w), "шт.")
     if key == "wifi":
         w = [n for n in inv.get("network", []) if n.get("wifi")]
-        return bool(w), "; ".join(n.get("model") or "Wi-Fi" for n in w) or "нет"
+        return bool(w), _yes(bool(w))
     if key == "optical":
         o = [x for x in inv.get("optical", []) if not x.get("usb")]
-        return bool(o), ", ".join(f"{x['vendor']} {x['model']}".strip() for x in o) or "нет"
+        return bool(o), _yes(bool(o))
     return None, ""
 
 
@@ -372,18 +401,18 @@ def _num_check(conds, v, measured):
 def eval_req(q, inv, measured=None, visual=None):
     """Строка сверки по одному требованию ТЗ."""
     key, conds = q.get("key") or "", q.get("conds") or []
-    row = {"section": VISUAL, "param": q.get("name", ""), "expected": q.get("raw", ""), "actual": "",
+    row = {"section": VISUAL, "param": q.get("name", ""), "expected": short_units(q.get("raw", "")), "actual": "",
            "status": PENDING, "note": "", "req": q.get("id"), "key": key if key in KEYS else ""}
     if key not in KEYS:  # проверяет оператор глазами
         v = (visual or {}).get(q.get("id"))
-        row["actual"] = {OK: "соответствует", EXTRA: "больше заявленного", FAIL: "НЕ соответствует"}.get(
-            v, "проверит оператор")
+        row["actual"] = {OK: "как заявлено", EXTRA: "больше заявленного", FAIL: "НЕ соответствует"}.get(
+            v, "проверит оператор") + (f" ({visual['_src']})" if v and (visual or {}).get("_src") else "")
         row["status"] = v or PENDING
         if v == EXTRA:
             row["note"] = "больше заявленного — нужно допсоглашение"
         return row
     row["section"] = SECTION.get(key.split("_")[0], VISUAL)
-    v, txt = actual(key, inv, measured)
+    v, txt = actual(key, inv, measured, "ТБ" in row["expected"])
     row["actual"] = txt
     final = (measured or {}).get("final")
     if v is None:
