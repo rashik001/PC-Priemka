@@ -118,8 +118,8 @@ a{color:var(--acc);cursor:pointer}
   </div>
   <div class="card hide" id="ownersCard">
     <h2>Ответственные лица (таблица ПФО)</h2>
-    <p class="mut small">Из таблицы: отдел, позиция ТЗ, количество, заявка, ФИО и должность. Проверенные годные ПК каждой позиции раздаются ответственным по порядку
-      проверки и по количеству из таблицы — в акте отдельные столбцы «Ответственный» и «Отдел», в Excel — лист «По ответственным».</p>
+    <p class="mut small">Из таблицы: отдел, позиция ТЗ, количество, заявка, ФИО и должность. Годные ПК каждой позиции раздаются ответственным по порядку
+      проверки и по количеству из таблицы и <b>закрепляются</b> (записываются в отчёт ПК на флешке — при любой следующей выгрузке те же) — в акте отдельные столбцы «Ответственный» и «Отдел», в Excel — лист «По ответственным».</p>
     <div id="ownersWarn"></div>
     <div id="ownersBody"></div>
   </div>
@@ -554,7 +554,7 @@ async function loadFlash() {
   for (const r of st.reports) if (!ids.has(r.batch_id) && byName.has(r.batch_name)) { r._bidOrig = r.batch_id; r.batch_id = byName.get(r.batch_name); }
   await syncIdBase();
   findDups();
-  assignOwners();
+  await assignOwners();
   st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number || a._st - b._st);
   $("flashState").textContent = (st.flashes.length > 1 ? `флешек: ${st.flashes.length}` : "флешка: " + st.flash.name) + (st.acc ? " · " + accTitle() : "");
   $("reload").classList.remove("hide"); $("addFlash").classList.remove("hide");
@@ -637,26 +637,59 @@ async function readPFO(buf) {
   }
   return out;
 }
-function assignOwners() {
+// Ответственный ЗАКРЕПЛЯЕТСЯ за ПК: записывается в отчёт ПК на флешке (поле owner) и дальше не меняется —
+// повторная выгрузка Excel даёт тех же ответственных. Новые годные ПК занимают свободные места по порядку проверки.
+const okey = o => `${o.pos}|${o.req}|${o.fio}`;
+async function saveReport(r) {
+  const clean = Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
+  if (r._bidOrig) clean.batch_id = r._bidOrig;
+  await writeFile(await reportsDir(true, st.flashes[r._fl].h), r._name, JSON.stringify(clean, null, 1));
+}
+async function assignOwners() {
   for (const r of st.reports) delete r._owner;
   st.ownerWarn = [];
   const owners = st.acc?.owners || [];
   if (!owners.length) return;
+  const byKey = new Map(owners.map(o => [okey(o), o])), dirty = new Set();
+  owners.forEach(o => o._got = []);
+  // ПК проверили повторно — закрепление переходит на последнюю проверку
+  for (const g of st.dupGroups || []) {
+    const had = g.find(r => r.owner);
+    if (had && !g[0].owner) { g[0].owner = had.owner; dirty.add(g[0]); }
+  }
+  // уже закреплённые
+  for (const r of st.reports) {
+    if (!r.owner || r._dup) continue;
+    const o = byKey.get(r.owner.key);
+    if (!o || r.verdict_code === "fail") {  // строки больше нет в таблице или ПК стал «не годен» — место освобождается
+      st.ownerWarn.push(`${r.pc_id || "№" + pad(r.number)}: снят с ${r.owner.fio} — ${o ? "ПК не годен" : "этой строки больше нет в таблице ПФО"}.`);
+      r.owner_released = {...r.owner, released: new Date().toISOString().slice(0, 16)}; delete r.owner; dirty.add(r); continue;
+    }
+    r._owner = o; o._got.push(r);
+  }
   const first = r => (r._grp || [r]).map(x => x.started || "").sort()[0] || "";
-  const nums = new Set();
+  const nums = new Set(), today = new Date().toISOString().slice(0, 16).replace("T", " ");
   for (const b of batches()) {
     const num = batchNum(b); nums.add(num);
     const rows = owners.filter(o => o.pos === num), need = rows.reduce((a, o) => a + o.count, 0);
-    const pcs = st.reports.filter(r => r.batch_id === b.batch_id && !r._dup && r.verdict_code !== "fail" && r.verdict_code !== "progress")
+    const free = st.reports.filter(r => r.batch_id === b.batch_id && !r._dup && !r._owner && r.verdict_code !== "fail" && r.verdict_code !== "progress")
       .sort((x, y) => first(x).localeCompare(first(y)) || x.number - y.number);
-    let i = 0;
-    for (const o of rows) { o._got = []; for (let k = 0; k < o.count && i < pcs.length; k++) { pcs[i]._owner = o; o._got.push(pcs[i++]); } }
+    for (const o of rows) while (o._got.length < o.count && free.length) {
+      const r = free.shift();
+      r.owner = {key: okey(o), fio: o.fio, post: o.post, dept: o.dept, req: o.req, pos: o.pos, fixed: today};
+      r._owner = o; o._got.push(r); dirty.add(r);
+    }
+    for (const o of rows) if (o._got.length > o.count) st.ownerWarn.push(`${o.fio} (позиция ${num}): закреплено ${o._got.length} ПК, а по таблице ${o.count}.`);
     const nm = `Позиция ${num || "?"}`;
     if (!rows.length) st.ownerWarn.push(`${nm}: в таблице ПФО нет ответственных.`);
     else if (b.count && need !== +b.count) st.ownerWarn.push(`${nm}: по ТЗ ${b.count} шт., по таблице ПФО ${need} шт.`);
-    if (pcs.length > need && rows.length) st.ownerWarn.push(`${nm}: годных ПК ${pcs.length}, по таблице нужно ${need} — лишним (${pcs.slice(need).map(r => r.pc_id || "№" + pad(r.number)).join(", ")}) ответственный не назначен.`);
+    if (free.length && rows.length) st.ownerWarn.push(`${nm}: годных ПК больше, чем по таблице (${need}) — лишним (${free.map(r => r.pc_id || "№" + pad(r.number)).join(", ")}) ответственный не назначен.`);
   }
   for (const n of new Set(owners.map(o => o.pos))) if (!nums.has(n)) st.ownerWarn.push(`В таблице ПФО позиция ${n}, а в ТЗ такой нет.`);
+  owners.forEach(o => o._got.sort((x, y) => first(x).localeCompare(first(y))));
+  const fail = [];
+  for (const r of dirty) { try { await saveReport(r); } catch (e) { fail.push(r.pc_id || "№" + pad(r.number)); } }
+  if (fail.length) st.ownerWarn.push(`Не удалось записать закрепление в отчёты ${fail.join(", ")} — флешка вынута? Вставьте и нажмите «Обновить».`);
 }
 function renderOwners() {
   const owners = st.acc?.owners || [];
@@ -1139,9 +1172,7 @@ function renderAct() {
     <p style="margin-top:40px">Приёмку провели: _______________________ / _______________ /&nbsp;&nbsp;&nbsp;«___» __________ 20__ г.</p>`;
   d.querySelectorAll(".invno").forEach(inp => inp.onchange = async () => {
     const r = rows[+inp.dataset.i]._r; r.inventory_number = inp.value.trim();
-    const clean = Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
-    if (r._bidOrig) clean.batch_id = r._bidOrig;
-    await writeFile(await reportsDir(true, st.flashes[r._fl].h), r._name, JSON.stringify(clean, null, 1));
+    await saveReport(r);
     msg("actMsg", `Инв. номер для №${String(r.number).padStart(2, "0")} сохранён.`, "ok");
   });
 }

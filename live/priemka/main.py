@@ -383,6 +383,8 @@ class App:
             self.rep["id_n"], self.rep["pc_id"] = storage.next_pc_id(self.flash)
         if prev and prev.get("serial_entered"):  # перепроверка: серийник, введённый оператором, сохраняем
             self.rep.update({k: prev[k] for k in ("serial", "serial_entered", "serial_kind", "serial_auto") if k in prev})
+        if prev and prev.get("owner"):  # закреплённый ответственный (ставит программа приёмки) — при перепроверке сохраняем
+            self.rep["owner"] = prev["owner"]
         self.rep["compare"] = specmod.compare_position(self.batch, self.inv)
         # эталон позиции: первый ПК, прошедший полную проверку. Такие же следующие — без тестов
         self.reference = None
