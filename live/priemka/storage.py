@@ -191,13 +191,25 @@ def find_inspected(root, batch_id, uid=None):
     return best
 
 
+def station(root):
+    """Номер флешки в приёмке (1, 2, 3…) из ПРИЁМКА/флешка.json — его пишет программа приёмки на ПК."""
+    try:
+        with open(os.path.join(root, "флешка.json"), encoding="utf-8") as f:
+            return max(1, int(json.load(f).get("station") or 1))
+    except Exception:
+        return 1
+
+
 def next_number(root, acc):
-    """Номера сквозные на всю приёмку — на складе №07 один, в какой бы партии он ни был."""
+    """Номера сквозные на всю приёмку. Флешек несколько — у каждой свои сотни (1: №1…, 2: №101…, 3: №201…),
+    чтобы номера ПК с разных флешек не совпадали."""
     ids = batch_ids(acc)
     aid = (acc or {}).get("acceptance_id")
+    base = (station(root) - 1) * 100
     nums = [r.get("number", 0) for r in all_reports(root)
-            if not acc or r.get("batch_id") in ids or (aid and r.get("acceptance_id") == aid)]
-    return max(nums, default=0) + 1
+            if (not acc or r.get("batch_id") in ids or (aid and r.get("acceptance_id") == aid))
+            and base < r.get("number", 0) <= base + 99]
+    return max(nums, default=base) + 1
 
 
 def report_base(rep):
