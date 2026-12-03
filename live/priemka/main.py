@@ -72,8 +72,17 @@ def monitor_geometry(root):
     return sw, sh, 0, 0
 
 
+def _uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return round(float(f.read().split()[0]), 1)
+    except Exception:
+        return None
+
+
 class App:
     def __init__(self):
+        App.T_START = _uptime()
         self.root = tk.Tk()
         self.root.title("Приёмка ПК")
         self.root.configure(bg=C["bg"], cursor="arrow")
@@ -222,20 +231,32 @@ class App:
         if self._wheel:
             self._wheel(-2 if (getattr(ev, "num", 0) == 4 or getattr(ev, "delta", 0) > 0) else 2)
 
-    def header(self, parent, title, sub=None):
+    def header(self, parent, title, sub=None, back=None):
         top = tk.Frame(parent, bg=parent["bg"])
         top.pack(fill="x")
+        if back:
+            self.back_btn(top, back).pack(side="left", padx=(0, int(24 * self.s)))
         if self.rep:
             self.label(top, f"№{self.rep['number']:02d}", "title", C["info"]).pack(side="right")
         self.label(top, title, "title").pack(side="left")
         if sub:
             self.label(parent, sub, "small", C["mut"]).pack(fill="x", pady=(int(6 * self.s), 0))
 
+    def back_btn(self, parent, fn, text="←  Назад  [Esc]"):
+        """Шаг назад: кнопка и Esc. В поле ввода Esc тоже работает (_on_key его пропускает)."""
+        bgc = parent["bg"]
+        b = tk.Label(parent, text=text, font=self.F["small"], fg="#fff", bg="#6e6e73", padx=int(16 * self.s),
+                     pady=int(8 * self.s), cursor="hand2")
+        b.bind("<Button-1>", lambda _e: fn())
+        self.keys["escape"] = fn
+        return b
+
     def shell_hint(self):
         pass
 
     # ------------------------------------------------------------ 1. старт
     def start(self):
+        App.T_SCREEN = _uptime()
         fr = self.clear()
         self.label(fr, "Приёмка ПК", "big").pack(anchor="w")
         self.label(fr, "Собираю характеристики компьютера…", "text", C["mut"]).pack(anchor="w", pady=20)
@@ -255,7 +276,13 @@ class App:
             out = ["== systemd-analyze", run(["systemd-analyze"], 20)[1],
                    "== самые долгие службы", "\n".join(run(["systemd-analyze", "blame"], 20)[1].splitlines()[:20]),
                    "== критическая цепочка", run(["systemd-analyze", "critical-chain", "priemka.service"], 20)[1],
-                   "== сбор характеристик, с", " · ".join(f"{k} {v}" for k, v in (inv.get("timing") or {}).items())]
+                   "== сбор характеристик, с", " · ".join(f"{k} {v}" for k, v in (inv.get("timing") or {}).items()),
+                   "== программа: запуск / первый экран, с от включения ядра",
+                   f"{getattr(App, 'T_START', '?')} / {getattr(App, 'T_SCREEN', '?')}",
+                   "== ядро и initrd (флешка найдена, система смонтирована)",
+                   "\n".join(ln for ln in run("dmesg", 20)[1].splitlines()
+                             if re.search(r"Run /init|usb-storage|Attached SCSI removable|squashfs|loop0|EXT4-fs|"
+                                          r"Freeing unused kernel|systemd\[1\]: systemd |NVRM: loading", ln))[:6000]]
             d = storage.flash_root()
             if d:
                 with open(os.path.join(d, "загрузка-диагностика.txt"), "w", encoding="utf-8") as f:
@@ -327,8 +354,13 @@ class App:
             res.append((bt, rows, specmod.score(rows)))
         best = min(res, key=lambda x: (x[2][0], x[2][1], -x[2][2]))[0]
         fr = self.clear()
+        back = None
+        if keep and keep.get("_same"):
+            back = lambda: (setattr(self, "batch", keep["_batch"]), self.show_compare())  # передумал — к сверке как было
+        elif keep:
+            back = lambda: self.show_previous(keep)
         self.header(fr, "Какая это позиция?", "Компьютер сверен со всеми позициями, самая подходящая выделена. "
-                                             "Выберите позицию: щелчок или цифра на клавиатуре; Enter — выделенная.")
+                                             "Выберите позицию: щелчок или цифра на клавиатуре; Enter — выделенная.", back)
         if self.batch_warning:
             self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
         self.buttons(fr, [(f"Выделенная: {best.get('name', '')[:40]}  [Enter]", ["return", "space"], C["info"],
@@ -367,9 +399,10 @@ class App:
         self.rep = {
             "app_version": VERSION, "acceptance_id": (self.acc or {}).get("acceptance_id", ""),
             "batch_id": self.batch["batch_id"], "batch_name": self.batch.get("name", ""),
-            "number": n, "uid": (prev or {}).get("uid") or uuid.uuid4().hex[:12], "recheck": bool(prev),
+            "number": n, "uid": (prev or {}).get("uid") or uuid.uuid4().hex[:12],
+            "recheck": prev.get("recheck", False) if (prev or {}).get("_same") else bool(prev),
             "serial": hw.short_serial(self.inv), "mac": hw.primary_mac(self.inv), "identity": self.ids,
-            "started": storage.now(),
+            "started": prev["started"] if (prev or {}).get("_same") else storage.now(),
             "finished": "", "verdict": "", "verdict_code": "progress", "spec": self.batch.get("spec", {}),
             "reqs": self.batch.get("reqs", []), "inventory": self.inv, "compare": [], "tests": [], "manual": [],
             "problems": [], "visual": {},
@@ -431,7 +464,8 @@ class App:
         sub = (f"Совпало {checked - bad - extra} из {checked}" + (f" · не совпало: {bad}" if bad else "") +
                (f" · больше заявленного: {extra} (допсоглашение)" if extra else "")) \
             if checked else "ТЗ не задано — показаны только характеристики"
-        self.header(fr, "Сверка с ТЗ: " + self.batch.get("name", "")[:50], sub)
+        self.header(fr, "Сверка с ТЗ: " + self.batch.get("name", "")[:50], sub,
+                    self.back_to_batch if len(self.batches) > 1 else None)
         if self.batch_warning:
             self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
         # эталон позиции
@@ -483,6 +517,19 @@ class App:
         for i, wdt in enumerate([3, 4, 12, 14, 30]):
             grid.columnconfigure(i, minsize=int(wdt * 14 * self.s))
 
+    def back_to_batch(self):
+        """С экрана сверки — снова выбор позиции. Тот же отчёт (номер, ID, uid), не новая проверка."""
+        keep = dict(self.rep, _same=True, _batch=self.batch)
+        self.pick_batch(keep=keep)
+
+    def step_back(self):
+        """Назад с осмотра/итога: последняя ручная проверка заново, иначе — к сверке."""
+        if self.rep.get("manual"):
+            last = self.rep["manual"].pop()
+            self.manual_plan = list(getattr(self, "manual_plan", []))
+            return self.repeat_manual(last["key"])
+        self.show_compare()
+
     def use_reference(self):
         """Такой же ПК, как эталон позиции: тесты не проводим, результаты замеров — по эталону."""
         ref = self.reference
@@ -514,19 +561,26 @@ class App:
 
     def reinspect(self):
         """Осмотреть этот ПК самому, а не брать результат первого ПК позиции."""
+        self._vis_back = dict(visual=self.rep.get("visual"), visual_done=self.rep.get("visual_done"),
+                              visual_from=self.rep.get("visual_from"))
         self.rep["visual"], self.rep["visual_done"] = {}, False
         self.rep.pop("visual_from", None)
-        self.to_end_own()
+        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        self.visual_check(vis, back=self._reinspect_cancel)
+
+    def _reinspect_cancel(self):
+        self.rep.update({k: v for k, v in self._vis_back.items() if v is not None})
+        self.finish()
 
     def to_end_own(self):
         vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
         self.visual_check(vis)
 
-    def visual_check(self, vis):
+    def visual_check(self, vis, back=None):
         fr = self.clear()
         self.header(fr, "Осмотр корпуса", "Сверьте с ТЗ то, что видно только глазами. Отметьте строки, где не так; "
                                          "неотмеченные считаются «как заявлено». Осмотр нужен один раз на позицию — "
-                                         "следующие ПК возьмут этот результат.")
+                                         "следующие ПК возьмут этот результат.", back or self.step_back)
         self.rep.setdefault("visual", {})
         self.rep["visual"].pop("_src", None)
         painters = []
@@ -593,6 +647,7 @@ class App:
         self.plan = plan
         self.rep["tests"] = []
         self.skipping_all = False
+        self.tests_back = False
         self.run_test(0)
 
     MANUAL = (("display", "Монитор и видеовыход"), ("3d", "3D-графика"), ("sound", "Звук"))
@@ -648,8 +703,13 @@ class App:
             self.skipping_all = True
             stop.set()
             status.config(text="пропускаю все тесты…")
+        def back():
+            self.tests_back = True
+            stop.set()
+            status.config(text="останавливаю тест…")
         self.buttons(fr, [("Пропустить этот  [S]", ["s"], C["skip"], skip),
-                          ("Пропустить все тесты  [A]", ["a"], C["skip"], skip_all)])
+                          ("Пропустить все тесты  [A]", ["a"], C["skip"], skip_all),
+                          ("←  К сверке  [Esc]", ["escape"], "#6e6e73", back)])
 
         def progress(frac, text):
             def upd():
@@ -667,6 +727,11 @@ class App:
                 err, tb = getattr(self, "last_error", None) or ("неизвестная ошибка", [])
                 res = {"key": key, "title": title, "status": "fail",
                        "summary": f"тест завершился с ошибкой программы: {err}", "details": tb, "data": {}}
+            if getattr(self, "tests_back", False):  # оператор вернулся к сверке — тесты не засчитываем
+                self.tests_back = False
+                self.rep["tests"] = []
+                self.save()
+                return self.show_compare()
             self.rep["tests"].append(res)
             self.save()
             if self.skipping_all:
@@ -690,12 +755,26 @@ class App:
         self.save()
         if not self.manual_plan:
             return self.to_end()
-        self.manual_plan.pop(0)()
+        self.manual_cur = self.manual_plan.pop(0)
+        self.manual_cur()
+
+    def manual_back(self):
+        """Предыдущая ручная проверка заново (её ответ стирается)."""
+        if not self.rep.get("manual"):
+            return
+        last = self.rep["manual"].pop()
+        cur = getattr(self, "manual_cur", None)
+        if cur:
+            self.manual_plan.insert(0, cur)
+        self.repeat_manual(last["key"])
+
+    def _mback(self):
+        return self.manual_back if self.rep.get("manual") else None
 
     def ask(self, key, title, question, hint=None):
         """Экран вопроса оператору: ✅ / ❌ (с причиной) / ⏭."""
         fr = self.clear()
-        self.header(fr, "Ручная проверка: " + title)
+        self.header(fr, "Ручная проверка: " + title, back=self._mback())
         self.label(fr, question, "big").pack(anchor="w", pady=(int(60 * self.s), 10))
         if hint:
             self.label(fr, hint, "text", C["mut"]).pack(anchor="w")
@@ -713,7 +792,8 @@ class App:
         ])
 
     def repeat_manual(self, key):
-        {"display": self.check_colors, "3d": self.check_3d, "sound": self.check_sound}[key]()
+        self.manual_cur = {"display": self.check_colors, "3d": self.check_3d, "sound": self.check_sound}[key]
+        self.manual_cur()
 
     def ask_reason(self, key, title, rec):
         fr = self.clear()
@@ -757,13 +837,20 @@ class App:
                     cv.create_rectangle(x0, 2 * h / 3, x1, h, fill=f"#00{v:02x}{v:02x}", width=0)
             tc = "#000" if col in ("#ffffff", "#00ff00") else "#888"
             cv.create_text(20, h - 20, anchor="sw", fill=tc, font=self.F["tiny"],
-                           text=f"{idx[0] + 1}/{len(colors)} {name} — пробел или клик: дальше · S: пропустить проверку · A: пропустить все")
+                           text=f"{idx[0] + 1}/{len(colors)} {name} — пробел или клик: дальше · Esc: назад · S: пропустить проверку · A: пропустить все")
+
+            def prv():
+                if idx[0] > 0:
+                    idx[0] -= 1
+                    show()
+                elif self.rep.get("manual"):
+                    self.manual_back()
 
             def nxt(*_):
                 idx[0] += 1
                 show()
             cv.bind("<Button-1>", nxt)
-            self.keys = {"space": nxt, "return": nxt, "right": nxt,
+            self.keys = {"space": nxt, "return": nxt, "right": nxt, "left": prv, "escape": prv, "backspace": prv,
                          "s": lambda: (self.rep["manual"].append(
                              {"key": "display", "title": "Монитор и видеовыход", "status": "skip",
                               "summary": "пропущено оператором", "details": [], "data": {}}), self.manual_next()),
@@ -772,7 +859,7 @@ class App:
 
     def check_3d(self):
         fr = self.clear()
-        self.header(fr, "Ручная проверка: 3D-графика")
+        self.header(fr, "Ручная проверка: 3D-графика", back=self._mback())
         self.label(fr, "Сейчас примерно 40 секунд будет 3D-анимация на весь экран.", "big").pack(anchor="w", pady=40)
         self.label(fr, "Смотрите: нет ли мусора и полос, не дёргается ли картинка, не гаснет ли экран.\n"
                        "Прервать досрочно — Esc.", "text", C["mut"]).pack(anchor="w")
@@ -860,7 +947,7 @@ class App:
 
     def check_sound(self):
         fr = self.clear()
-        self.header(fr, "Ручная проверка: звук")
+        self.header(fr, "Ручная проверка: звук", back=self._mback())
         self.label(fr, "Подключите наушники или колонки к зелёному гнезду (или используйте динамик монитора).",
                    "text").pack(anchor="w", pady=40)
 
@@ -953,6 +1040,7 @@ class App:
         top.pack(fill="x")
         self.label(top, self.rep.get("pc_id") or f"№{self.rep['number']:02d}", "big", "#fff").pack(side="left")
         self.label(top, self.rep["verdict"], "big", "#fff").pack(side="left", padx=40)
+        self.back_btn(top, lambda: self._keep_serial(self.finish_back)).pack(side="right", anchor="n")
         ok_saved = bool(self.flash) and not (self.batch_warning or "").startswith(("Не удалось", "Флешка недоступна"))
         saved = (f"Отчёт сохранён на флешку: ПРИЁМКА/отчёты/{storage.report_base(self.rep)}.html"
                  if ok_saved else
@@ -973,6 +1061,14 @@ class App:
         card.pack(fill="both", expand=True, pady=(int(12 * self.s), 0))
         tbl = self.scroll_area(card)
         self.verdict_table(tbl)
+
+    def finish_back(self):
+        """С итога назад: свой осмотр корпуса — к нему; иначе последняя ручная проверка; иначе сверка."""
+        self.rep["finished"] = ""
+        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        if vis and self.rep.get("visual_done") and not self.rep.get("visual_from"):
+            return self.visual_check(vis)
+        self.step_back()
 
     # ------------------------------------------------------------ серийный номер ПК (вводит оператор)
     def _ser_state(self):
@@ -1077,6 +1173,9 @@ class App:
         fr = self.clear("#111")
         self.label(fr, "Подпишите маркером на корпусе ПК:", "title", "#fff", "#111").pack(anchor="center", pady=(int(30 * self.s), 0))
         self.label(fr, pid, "huge", "#ffd400", "#111").pack(anchor="center")
+        if self.rep.get("batch_name"):  # позиция (партия) — тоже на корпус/коробку
+            self.label(fr, self.rep["batch_name"], "big", "#fff", "#111",
+                       wrap=int(self.W * 0.9)).pack(anchor="center", pady=(0, int(16 * self.s)))
         self.label(fr, f"№{self.rep['number']:02d} · серийный № {self.rep.get('serial_entered', '')}"
                        f"{' (плата)' if self.rep.get('serial_kind') == 'board' else ''} · отчёт сохранён",
                    "text", "#bbb", "#111").pack(anchor="center")

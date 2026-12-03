@@ -42,6 +42,11 @@ tr.dup td{background:#fff4d6}tr.serdup td{background:#fdecea}td.pid{font-weight:
 .disk{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:8px}
 .stats{display:flex;gap:22px;flex-wrap:wrap;margin:6px 0 14px}.stats b{font-size:22px;display:block}
 a{color:var(--acc);cursor:pointer}
+.wbar{height:14px;border-radius:7px;background:var(--soft);overflow:hidden}.wbar i{display:block;height:100%;width:0;background:var(--acc);transition:width .4s}
+#wrLog{max-height:260px;overflow:auto;font-size:12px;background:var(--soft);border-radius:8px;padding:10px;white-space:pre-wrap;margin:12px 0 0}
+.disk{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;display:block}.disk .t{font-weight:600;font-size:15px}
+.disk .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.disk .parts{font-size:13px;color:var(--mut);margin-top:4px}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;margin-left:6px}.tag.ok{background:#e6f4ea;color:#14532d}.tag.old{background:#fff4d6;color:#6b4200}
 /* наклейки */
 #labels{display:grid;gap:0}
 .lbl{border:1px dashed #bbb;display:flex;align-items:center;gap:3mm;padding:2mm 3mm;overflow:hidden;background:#fff;color:#000}
@@ -69,6 +74,7 @@ a{color:var(--acc);cursor:pointer}
     <button data-t="batch">Позиции</button>
     <button data-t="labels" class="hide">Наклейки</button>
     <button data-t="act">Акт приёмки</button>
+    <button data-t="write" class="hide" id="tabWrite">Запись флешек</button>
   </nav>
   <div id="flashState">флешка не выбрана</div>
 </header>
@@ -86,7 +92,15 @@ a{color:var(--acc);cursor:pointer}
     <p class="mut">Вставьте флешку приёмки и выберите на ней папку <b>ПРИЁМКА</b>. Браузер спросит разрешение на изменение файлов — разрешите.<br>
       Приёмка идёт на нескольких флешках? Вставьте остальные и нажмите «+ Добавить ещё флешку» — отчёты всех флешек соберутся в один реестр,
       позиции запишутся на все, у каждой флешки свои номера ПК (1: №1…, 2: №101…, 3: №201…), дубли подсветятся.</p>
-    <div class="row"><button class="b" id="pickFlash">Выбрать папку ПРИЁМКА на флешке</button>
+    <div id="deskFlash" class="hide">
+      <p class="mut">Вставьте флешки приёмки — программа найдёт их сама. Каждая флешка получает свой номер (1, 2, 3…):
+        ПК на флешке 1 — №1…, на флешке 2 — №101…, на флешке 3 — №201…; отчёты всех флешек собираются в один реестр.</p>
+      <div class="row" style="align-items:center"><label class="f" style="flex-direction:row;align-items:center;gap:10px;min-width:0">
+        <b style="color:var(--fg)">Флешек в этой приёмке:</b> <select id="needN"></select></label>
+        <button class="b g" id="deskReload">Обновить</button></div>
+      <div id="needMsg"></div>
+    </div>
+    <div class="row" id="browserFlash"><button class="b" id="pickFlash">Выбрать папку ПРИЁМКА на флешке</button>
       <button class="b g hide" id="addFlash">+ Добавить ещё флешку</button>
       <button class="b g hide" id="reload">Обновить</button></div>
     <div id="flashList"></div>
@@ -98,6 +112,25 @@ a{color:var(--acc);cursor:pointer}
     <div class="stats" id="cbStats"></div>
     <div id="dupBox"></div>
     <div id="cbTable"></div>
+  </div>
+</section>
+
+<!-- ============ ЗАПИСЬ ФЛЕШЕК (программа для Windows) ============ -->
+<section id="t-write" class="hide">
+  <div class="card">
+    <h2>Запись флешек</h2>
+    <p class="mut">Флешки, вставленные в этот компьютер. Для записи Windows спросит разрешение администратора.
+      Отчёты, позиции и номер флешки при обновлении системы сохраняются.</p>
+    <div id="wrSys" class="small"></div>
+    <div class="row" style="margin-top:12px"><button class="b g" id="wrRefresh">Обновить список</button>
+      <button class="b" id="wrUpdAll">Обновить систему на всех флешках приёмки</button></div>
+    <div id="wrDisks" style="margin-top:14px"></div>
+  </div>
+  <div class="card hide" id="wrJob">
+    <h2 id="wrTitle"></h2>
+    <div class="wbar"><i id="wrBar"></i></div>
+    <div id="wrStatus" class="small" style="margin-top:8px"></div>
+    <pre id="wrLog"></pre>
   </div>
 </section>
 
@@ -477,7 +510,8 @@ async function readTZ(buf) { return parseTZ(docxTables(await unzipText(buf, "wor
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.t));
 function showTab(t) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
-  ["flash", "batch", "labels", "act"].forEach(x => $("t-" + x).classList.toggle("hide", x !== t));
+  ["flash", "batch", "labels", "act", "write"].forEach(x => $("t-" + x).classList.toggle("hide", x !== t));
+  if (t === "write") renderWrite();
   document.querySelector("main").classList.toggle("wide", t === "act");
   if (t === "labels") renderLabels();
   if (t === "act") renderAct();
@@ -490,6 +524,38 @@ const idb = () => new Promise((ok, no) => { const r = indexedDB.open("priemka", 
 async function hset(k, v) { try { const d = await idb(); d.transaction("h", "readwrite").objectStore("h").put(v, k); } catch (e) {} }
 async function hget(k) { try { const d = await idb(); return await new Promise(ok => { const r = d.transaction("h").objectStore("h").get(k); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); }); } catch (e) { return null; } }
 async function perm(h) { const o = {mode: "readwrite"}; if (await h.queryPermission(o) === "granted") return true; return (await h.requestPermission(o)) === "granted"; }
+
+// ---------- программа для Windows (окно WebView2, файлы и диски — через Python) ----------
+const DESK = !!window.__DESKTOP__;
+const pyReady = DESK ? new Promise(ok => (window.pywebview && window.pywebview.api) ? ok() : window.addEventListener("pywebviewready", () => ok())) : null;
+const papi = () => window.pywebview.api;
+const pjoin = (a, b) => String(a).replace(/[\\/]+$/, "") + "\\" + b;
+const b64bytes = x => Uint8Array.from(atob(x), c => c.charCodeAt(0));
+async function blobB64(b) {
+  const u = new Uint8Array(await b.arrayBuffer()); let out = "";
+  for (let i = 0; i < u.length; i += 0x8000) out += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(out);
+}
+const notFound = () => new DOMException("нет такого файла", "NotFoundError");
+class DFile {
+  constructor(path, name) { this.kind = "file"; this.path = path; this.name = name; }
+  async getFile() { return new File([b64bytes(await papi().fs_read(this.path))], this.name); }
+  async createWritable() { const parts = [], p = this.path;
+    return {write: async x => parts.push(x), close: async () => papi().fs_write(p, await blobB64(new Blob(parts)))}; }
+  async isSameEntry(o) { return !!o && String(o.path).toLowerCase() === this.path.toLowerCase(); }
+}
+class DDir {
+  constructor(path, name) { this.kind = "directory"; this.path = path; this.name = name || String(path).split(/[\\/]/).filter(Boolean).pop(); }
+  async *entries() { for (const [n, d] of await papi().fs_list(this.path)) yield [n, d ? new DDir(pjoin(this.path, n), n) : new DFile(pjoin(this.path, n), n)]; }
+  async getDirectoryHandle(n, o = {}) { const p = pjoin(this.path, n);
+    if (await papi().fs_kind(p) !== "dir") { if (!o.create) throw notFound(); await papi().fs_mkdir(p); } return new DDir(p, n); }
+  async getFileHandle(n, o = {}) { const p = pjoin(this.path, n);
+    if (await papi().fs_kind(p) !== "file") { if (!o.create) throw notFound(); await papi().fs_write(p, ""); } return new DFile(p, n); }
+  async removeEntry(n) { await papi().fs_remove(pjoin(this.path, n)); }
+  async isSameEntry(o) { return !!o && String(o.path).toLowerCase() === this.path.toLowerCase(); }
+  async queryPermission() { return "granted"; }
+  async requestPermission() { return "granted"; }
+}
 
 // ---------- файлы ----------
 // macOS отдаёт имена в NFD («Ё» = «Е» + U+0308) — ищем по NFC, иначе «ПРИЁМКА» ≠ «ПРИЁМКА»
@@ -542,7 +608,11 @@ async function loadFlash() {
     try {
       f.acc = k ? normAcc(await readJSON(f.h, "партия.json")) : st.acc;
       const rd = await reportsDir(true, f.h);
-      for await (const [name, h] of rd.entries()) {
+      if (DESK) {
+        for (const [name, t] of Object.entries(await papi().fs_read_texts(rd.path, ".json"))) {
+          try { const r = JSON.parse(t); r._name = name; r._fl = k; r._st = f.station; st.reports.push(r); f.n++; } catch (e) {}
+        }
+      } else for await (const [name, h] of rd.entries()) {
         if (h.kind === "file" && name.endsWith(".json")) {
           try { const r = JSON.parse(await (await h.getFile()).text()); r._name = name; r._fl = k; r._st = f.station; st.reports.push(r); f.n++; } catch (e) {}
         }
@@ -561,14 +631,15 @@ async function loadFlash() {
     if (all.length !== was.length) {
       st.acc.stations = all;
       for (const f of st.flashes) if (!f.err && f.acc && sigAcc(f.acc) === sigAcc(st.acc)) {
-        try { await writeFile(f.h, "партия.json", JSON.stringify({version: 2, ...st.acc}, null, 1)); } catch (e) {} }
+        try { await writeFile(f.h, "партия.json", accJSON()); } catch (e) {} }
     }
   } else st.missingSt = [];
+  st.needShort = DESK ? Math.max(0, needCount() - st.flashes.filter(f => !f.err).length) : 0;
   findDups();
   await assignOwners();
   st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number || a._st - b._st);
   $("flashState").textContent = (st.flashes.length > 1 ? `флешек: ${st.flashes.length}` : "флешка: " + st.flash.name) + (st.acc ? " · " + accTitle() : "");
-  $("reload").classList.remove("hide"); $("addFlash").classList.remove("hide");
+  if (!DESK) { $("reload").classList.remove("hide"); $("addFlash").classList.remove("hide"); }
   renderFlashList(); renderFlash(); renderBatchList(); renderOwners();
 }
 function renderFlashList() {
@@ -577,7 +648,7 @@ function renderFlashList() {
     const bad = !f.err && k && sigAcc(f.acc) !== main;
     return `<span class="fl ${f.err || bad ? "bad" : ""}"><b>Флешка ${f.station}</b>${k ? "" : multi ? " <span class=\"small mut\">основная</span>" : ""}
       <span class="small">${f.err ? esc(f.err) : `отчётов: ${f.n}` + (f.station > 1 ? ` · №${(f.station - 1) * 100 + 1}…` : "")}${bad ? " · <b>позиции не как на основной</b>" : ""}</span>
-      ${multi ? `<span class="x" data-rm="${k}" title="Убрать флешку из списка (на ней ничего не стирается)">✕</span>` : ""}</span>`;
+      ${multi && !DESK ? `<span class="x" data-rm="${k}" title="Убрать флешку из списка (на ней ничего не стирается)">✕</span>` : ""}</span>`;
   }).join("") + (st.flashes.some((f, k) => k && !f.err && sigAcc(f.acc) !== main) && st.acc
     ? ` <button class="b" id="syncAcc">Записать позиции на все флешки</button>` : "");
   $("flashList").querySelectorAll("[data-rm]").forEach(x => x.onclick = async () => {
@@ -679,8 +750,9 @@ async function assignOwners() {
     r._owner = o; o._got.push(r);
   }
   const first = r => (r._grp || [r]).map(x => x.started || "").sort()[0] || "";
-  const hold = st.missingSt?.length;
-  if (hold) st.ownerWarn.push(`Не подключена флешка ${st.missingSt.join(", ")} — новые ответственные не назначаются, пока её не вставят (иначе одно место достанется двум ПК). Вставьте и нажмите «Обновить».`);
+  const hold = st.missingSt?.length || st.needShort;
+  if (st.missingSt?.length) st.ownerWarn.push(`Не подключена флешка ${st.missingSt.join(", ")} — новые ответственные не назначаются, пока её не вставят (иначе одно место достанется двум ПК). Вставьте и нажмите «Обновить».`);
+  else if (st.needShort) st.ownerWarn.push(`Вставлены не все флешки приёмки (не хватает ${st.needShort}) — новые ответственные не назначаются, пока не вставят все.`);
   // лишние закрепления (раздали, когда были вставлены не все флешки) — оставляем самые ранние проверки, остальные на свободные места
   if (!hold) for (const o of owners) if (o._got.length > o.count) {
     o._got.sort((x, y) => first(x).localeCompare(first(y)) || x.number - y.number || x._st - y._st);
@@ -862,6 +934,8 @@ function table(list, showBatch) {
       <td class="small">${dn ? `<b style="color:${r._serDup ? "var(--bad,#b00)" : "#8a5a00"}">${br(dn)}</b><br>` : ""}${esc((r.problems || []).join("; ") || "—")}</td><td class="small">${esc((r.started || "").slice(0, 16))}</td></tr>`; }).join("") + "</table>";
 }
 async function openReport(name, k = 0) {
+  if (DESK) { try { return await papi().open_path(pjoin((await reportsDir(true, st.flashes[k]?.h || st.flash)).path, name)); }
+    catch (e) { return alert("Не удалось открыть отчёт: " + e); } }
   try { const f = await (await sub(await reportsDir(true, st.flashes[k]?.h || st.flash), name, "file")).getFile();
     window.open(URL.createObjectURL(new Blob([await f.text()], {type: "text/html"})), "_blank");
   } catch (e) { alert("Не удалось открыть отчёт: " + e.message); }
@@ -943,11 +1017,13 @@ function closeForm() { st.edit = null; $("batchForm").classList.add("hide"); }
 $("addBatch").onclick = () => { if (!st.flash) return msg("listMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err"); openForm(null); };
 $("cancelBatch").onclick = closeForm;
 
+// партия.json: служебные поля (_got, _grp… — ссылки на отчёты) не сохраняем, иначе JSON зацикливается
+const accJSON = () => JSON.stringify({version: 2, ...st.acc}, (k, v) => k.startsWith("_") ? undefined : v, 1);
 async function writeAcc() {  // позиции — на все подключённые флешки
   const fail = [];
   for (const f of st.flashes) {
     try {
-      if (st.acc && st.acc.batches.length) await writeFile(f.h, "партия.json", JSON.stringify({version: 2, ...st.acc}, null, 1));
+      if (st.acc && st.acc.batches.length) await writeFile(f.h, "партия.json", accJSON());
       else await rm(f.h, "партия.json");
     } catch (e) { fail.push(f.station); }
   }
@@ -1244,10 +1320,18 @@ $("actArchive").onclick = async () => { if (!st.flash) return msg("actMsg", "В�
 // ---------- архив ----------
 async function archiveBatch() {
   let root = await hget("archive");
-  try {
+  if (DESK) {
+    let p = localStorage.getItem("priemka-archive") || "";
+    if (!p || await papi().fs_kind(p) !== "dir") {
+      alert("Выберите папку для архива приёмок (например, «Документы\\Приёмки»). Программа запомнит её.");
+      p = await papi().pick_folder(); if (!p) return null; localStorage.setItem("priemka-archive", p);
+    }
+    root = new DDir(p);
+  } else try {
     if (root && !(await perm(root))) root = null;
     if (!root) { root = await window.showDirectoryPicker({id: "priemka-archive", mode: "readwrite", startIn: "documents"}); await hset("archive", root); }
   } catch (e) { return null; }
+  if (DESK) { /* путь показать целиком */ root = Object.assign(root, {name: root.path}); }
   const name = `${(st.acc?.created || new Date().toISOString().slice(0, 10))} ${(st.acc?.name || batches().map(b => b.name).join(", ") || "без позиций").slice(0, 80).replace(/[\\/:*?"<>|]/g, "-")}`;
   const dst = await sub(root, name, "directory", true);
   const dstR = await sub(dst, "отчёты", "directory", true);
@@ -1269,9 +1353,156 @@ async function archiveBatch() {
   return root.name + " / " + name;
 }
 
+// ---------- программа для Windows: флешки находятся сами, «ждём N флешек», запись флешек ----------
+function needCount() { const n = +(st.acc?.flash_count || localStorage.getItem("priemka-need") || 1); return n > 0 ? n : 1; }
+let deskBusy = false, deskSeen = "";
+async function deskSync(force = false) {
+  if (deskBusy) return;
+  deskBusy = true;
+  try {
+    const list = await papi().flashes();
+    list.sort((a, b) => (a.station || 99) - (b.station || 99) || a.letter.localeCompare(b.letter));
+    const sig = list.map(f => f.root.toLowerCase() + ":" + (f.station || "")).join("|");
+    if (force || sig !== deskSeen) {
+      deskSeen = sig;
+      st.flashes = [];
+      for (const f of list) { try { await addFlashHandle(new DDir(f.root, f.letter + ":"), false); } catch (e) {} }
+      if (st.flashes.length) {
+        await loadFlash();
+        // новая флешка в уже идущей приёмке — позиции основной записать и на неё
+        if (st.acc) for (const f of st.flashes.slice(1)) if (!f.err && sigAcc(f.acc) !== sigAcc(st.acc) && !f.n) { await writeAcc(); break; }
+      } else {
+        Object.assign(st, {flash: null, acc: null, reports: [], dupGroups: [], ownerWarn: []});
+        $("curBatch").classList.add("hide"); $("flashList").innerHTML = ""; $("dupBox").innerHTML = "";
+        $("flashState").textContent = "флешки не вставлены"; renderBatchList(); renderOwners();
+      }
+      deskSeen = (await papi().flashes()).sort((a, b) => (a.station || 99) - (b.station || 99) || a.letter.localeCompare(b.letter))
+        .map(f => f.root.toLowerCase() + ":" + (f.station || "")).join("|");
+    }
+    renderNeed(list);
+  } catch (e) { msg("flashMsg", "Ошибка: " + esc(String(e.message || e)), "err"); }
+  finally { deskBusy = false; }
+}
+function renderNeed(list) {
+  const n = needCount(), have = st.flashes.filter(f => !f.err).length, sel = $("needN");
+  if (!sel.options.length) sel.innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(i => `<option>${i}</option>`).join("");
+  sel.value = String(n);
+  const known = (st.acc?.stations || []).map(Number), on = st.flashes.map(f => f.station);
+  const miss = known.filter(x => !on.includes(x));
+  let h;
+  if (!have) h = `<div class="msg warn">Флешки приёмки не вставлены. Ждём ${n === 1 ? "флешку" : n + " флешки"} (метка тома PRIEMKA). Новую флешку можно записать на вкладке «Запись флешек».</div>`;
+  else if (have < n) h = `<div class="msg warn"><b>Вставлено ${have} из ${n}.</b> ${miss.length ? `Не хватает флешки ${miss.join(", ")}. ` : ""}Пока не вставлены все — ответственные не раздаются, а реестр неполный.</div>`;
+  else if (have > n) h = `<div class="msg warn">Вставлено ${have} флешки, а в приёмке ${n}. Если это флешка этой приёмки — поставьте «Флешек в этой приёмке: ${have}».</div>`;
+  else h = `<div class="msg ok">Все флешки на месте (${have}): ${st.flashes.map(f => `№${f.station} — ${esc(f.h.name)}`).join(", ")}.</div>`;
+  const old = list.filter(f => wrSys.version && f.version && f.version !== wrSys.version);
+  if (old.length) h += `<div class="msg warn">На флешке ${old.map(f => f.letter + ":").join(", ")} старая версия системы — обновите на вкладке «Запись флешек».</div>`;
+  $("needMsg").innerHTML = h;
+}
+$("needN").onchange = async () => {
+  const n = +$("needN").value; localStorage.setItem("priemka-need", n);
+  if (st.acc) { st.acc.flash_count = n; await writeAcc(); }
+  renderNeed(await papi().flashes());
+};
+$("deskReload").onclick = () => deskSync(true);
+
+let wrSys = {}, wrRun = false;
+async function renderWrite() {
+  if (!DESK) return;
+  wrSys = await papi().system_info();
+  $("wrSys").innerHTML = wrSys.dir ? `Система для записи: <b>${esc(wrSys.version || "?")}</b> · ${(wrSys.size / 1073741824).toFixed(1)} ГБ <span class="mut">(${esc(wrSys.dir)})</span>`
+    : `<div class="msg err">Нет папки «система» рядом с программой — записывать нечего. Скопируйте комплект целиком.</div>`;
+  $("wrDisks").innerHTML = `<p class="mut">Ищу флешки…</p>`;
+  let disks = [];
+  try { disks = await papi().usb_disks(); } catch (e) { $("wrDisks").innerHTML = `<div class="msg err">${esc(String(e.message || e))}</div>`; return; }
+  const gb = x => (x / 1073741824).toFixed(1) + " ГБ";
+  $("wrUpdAll").textContent = `Обновить систему на всех флешках приёмки (${disks.filter(d => d.priemka).length})`;
+  $("wrUpdAll").disabled = wrRun || !disks.some(d => d.priemka) || !wrSys.dir;
+  $("wrDisks").innerHTML = disks.length ? disks.map(d => {
+    const data = d.parts.filter(p => p.fs && p.label !== "PRIEMKA");
+    const parts = d.parts.filter(p => !p.ext).map(p => `${p.letter ? p.letter + ": " : ""}${p.fs || "—"}${p.label ? " «" + esc(p.label) + "»" : ""} ${gb(p.size)}`).join(" · ") || "разделов нет";
+    const ver = d.priemka ? (d.version === wrSys.version ? `<span class="tag ok">система свежая</span>` : `<span class="tag old">система старая: ${esc(d.version || "?")}</span>`) : "";
+    const acts = d.system ? `<span class="mut small">системный диск — не трогаю</span>` : [
+      d.priemka ? `<button class="b" data-a="update" data-l="${d.priemka}">Обновить систему</button>` : "",
+      !d.priemka && data.length ? `<button class="b" data-a="add" data-d="${d.number}">Добавить приёмку без форматирования</button>` : "",
+      `<button class="b ${d.priemka || data.length ? "r" : ""}" data-a="wipe" data-d="${d.number}">${d.priemka || data.length ? "Стереть всё и записать заново" : "Записать флешку приёмки"}</button>`].join("");
+    return `<div class="disk"><div class="t">${esc(d.name)} · ${gb(d.size)}${d.priemka ? ` <span class="tag ok">флешка приёмки${d.station ? " №" + d.station : ""} (${d.priemka}:)</span>` : ""}${ver}</div>
+      <div class="parts">${parts}</div><div class="acts">${acts}</div></div>`;
+  }).join("") : `<p class="mut">USB-флешки не найдены. Вставьте флешку и нажмите «Обновить список».</p>`;
+  $("wrDisks").querySelectorAll("button[data-a]").forEach(b => { b.disabled = wrRun || !wrSys.dir; b.onclick = () => wrAction(b.dataset, disks); });
+}
+async function wrAction(ds, disks) {
+  const d = disks.find(x => String(x.number) === ds.d) || disks.find(x => x.priemka === ds.l);
+  const gb = x => (x / 1073741824).toFixed(1) + " ГБ";
+  if (ds.a === "wipe" && !confirm(`ВСЕ ДАННЫЕ на флешке «${d.name}» (${gb(d.size)}) будут удалены${d.priemka ? ", в том числе отчёты приёмки на ней" : ""}.\n\nЗаписать флешку приёмки заново?`)) return;
+  if (ds.a === "wipe" && d.priemka && st.reports.some(r => st.flashes.find(f => f.station === r._st)?.h.path.startsWith(d.priemka + ":")) &&
+      !confirm("На этой флешке есть отчёты текущей приёмки. Они пропадут. Сначала сохраните приёмку в архив («Акт приёмки» → «Сохранить в архив»).\n\nВсё равно стереть?")) return;
+  if (ds.a === "add" && !confirm(`Добавить приёмку на «${d.name}» отдельным томом (около 2 ГБ). Файлы на флешке останутся — место возьму у тома, где его больше всего.\n\nПродолжить?`)) return;
+  const keepSt = d?.station || null;
+  await wrJob(ds.a === "update" ? `Обновление флешки ${ds.l}:` : ds.a === "add" ? `Добавляю приёмку на «${d.name}»` : `Записываю флешку «${d.name}»`,
+    ds.a, ds.a === "update" ? -1 : +ds.d, ds.a === "update" ? ds.l : "", keepSt);
+}
+$("wrRefresh").onclick = renderWrite;
+$("wrUpdAll").onclick = async () => {
+  const disks = await papi().usb_disks(), ls = disks.filter(d => d.priemka).map(d => d.priemka);
+  if (!ls.length) return;
+  await wrJob(`Обновление флешек приёмки: ${ls.map(l => l + ":").join(", ")}`, "update", -1, ls.join(","), null);
+};
+async function wrJob(title, mode, disk, letters, keepSt) {
+  wrRun = true; $("wrJob").classList.remove("hide"); $("wrTitle").textContent = title; $("wrLog").textContent = "";
+  $("wrBar").style.width = "0"; $("wrStatus").textContent = "Windows спросит разрешение администратора — нажмите «Да».";
+  document.querySelectorAll("#t-write button").forEach(b => b.disabled = true);
+  let ok = null, err = "";
+  try {
+    const id = await papi().job_start(mode, disk, letters);
+    for (;;) {
+      const r = await papi().job_poll(id);
+      for (const l of r.lines) {
+        if (l.startsWith("@@P ")) { const m = /^@@P (\d+) (.*)$/.exec(l); if (m) { $("wrBar").style.width = Math.min(100, +m[1]) + "%"; $("wrStatus").textContent = m[2]; } }
+        else if (l.startsWith("@@OK")) ok = l.slice(5).trim();
+        else if (l.startsWith("@@E ")) err = l.slice(4);
+        else { $("wrLog").textContent += l + "\n"; $("wrLog").scrollTop = 1e9; }
+      }
+      if (r.done) { if (r.err) err = r.err; else if (r.code && !err) err = "запись прервана (код " + r.code + ")"; break; }
+      await new Promise(x => setTimeout(x, 600));
+    }
+  } catch (e) { err = String(e.message || e); }
+  if (ok !== null && !err) {
+    $("wrBar").style.width = "100%";
+    let note = "";
+    if (mode !== "update") note = await wrNewFlash(ok.replace(/[:\\]+$/, ""), keepSt);
+    $("wrStatus").innerHTML = `<div class="msg ok"><b>Готово.</b> ${note} Извлеките флешку через «Безопасное извлечение» или вставьте следующую.</div>`;
+  } else $("wrStatus").innerHTML = `<div class="msg err"><b>Не получилось:</b> ${esc(err || "неизвестная ошибка")}</div>`;
+  wrRun = false;
+  await deskSync(true); await renderWrite();
+}
+// новая флешка: номер (прежний, если перезаписали флешку приёмки, иначе — свободный), ID не повторяются, позиции текущей приёмки
+async function wrNewFlash(letter, keepSt) {
+  const root = new DDir(letter + ":\\ПРИЁМКА", letter + ":");
+  const used = new Set(st.flashes.filter(f => !f.h.path.toLowerCase().startsWith(letter.toLowerCase() + ":")).map(f => f.station));
+  let s = keepSt && !used.has(keepSt) ? keepSt : 0;
+  if (!s) { s = 1; while (used.has(s)) s++; }
+  const known = idKnown();
+  await writeFile(root, "флешка.json", JSON.stringify({station: s, id_base: known[s] || 0}));
+  if (st.acc && st.acc.batches?.length) await writeFile(root, "партия.json", accJSON());
+  return `Это флешка <b>№${s}</b> — наклейте на неё «${s}».${st.acc?.batches?.length ? " Позиции текущей приёмки на неё записаны." : ""}`;
+}
+async function deskStart() {
+  await pyReady;
+  $("tabWrite").classList.remove("hide"); $("deskFlash").classList.remove("hide"); $("browserFlash").classList.add("hide");
+  document.querySelector("#t-flash .card:not(#noFS) > p.mut")?.classList.add("hide");
+  XLSX.writeFile = async (wb, name) => {
+    const p = await papi().save_file(name, XLSX.write(wb, {type: "base64", bookType: "xlsx"}));
+    if (p) { msg("actMsg", `Сохранено: ${esc(p)} <a id="openX">открыть</a>`, "ok"); $("openX").onclick = () => papi().open_path(p); }
+  };
+  try { wrSys = await papi().system_info(); } catch (e) {}
+  await deskSync(true);
+  setInterval(() => { if (!document.hidden) deskSync(); }, 2500);
+}
+
 // ---------- старт ----------
-if (!window.showDirectoryPicker) { $("noFS").classList.remove("hide"); document.querySelectorAll("section:not(#t-flash), #t-flash > .card:not(#noFS)").forEach(e => e.classList.add("hide")); } else $("noFS").classList.add("hide");
-(async () => {
+if (DESK) { $("noFS").classList.add("hide"); deskStart(); }
+else if (!window.showDirectoryPicker) { $("noFS").classList.remove("hide"); document.querySelectorAll("section:not(#t-flash), #t-flash > .card:not(#noFS)").forEach(e => e.classList.add("hide")); } else $("noFS").classList.add("hide");
+if (!DESK) (async () => {
   const hs = (await hget("flashes")) || [await hget("flash")].filter(Boolean);
   if (!hs.length) return;
   const open = async (ask) => {

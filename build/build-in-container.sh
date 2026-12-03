@@ -106,6 +106,16 @@ stage_image() {
   ln -sf /usr/share/zoneinfo/Europe/Moscow "$R/etc/localtime"; echo Europe/Moscow > "$R/etc/timezone"
   in_chroot systemctl mask getty@tty1.service apt-daily.timer apt-daily-upgrade.timer \
      motd-news.timer systemd-networkd-wait-online.service 2>/dev/null || true
+  # Ускорение загрузки (замеры с флешек приёмки 03.12: userspace 8–10 с, из них ldconfig 5–7 с, console-setup 5–6 с).
+  # Кэши (ld.so.cache, hwdb, каталог журнала) строим при сборке — при загрузке они не пересобираются (это чтение
+  # сотен файлов с флешки). Шрифт консоли не нужен — интерфейс в X. Служебные демоны дисков не нужны.
+  in_chroot ldconfig
+  in_chroot systemd-hwdb update 2>/dev/null || true
+  in_chroot journalctl --update-catalog 2>/dev/null || true
+  in_chroot systemctl mask ldconfig.service systemd-update-done.service systemd-hwdb-update.service \
+     systemd-journal-catalog-update.service console-setup.service keyboard-setup.service setvtrgb.service \
+     e2scrub_reap.service e2scrub_all.timer nvmf-autoconnect.service smartmontools.service smartd.service \
+     fstrim.timer man-db.timer dpkg-db-backup.timer 2>/dev/null || true
   # casper монтирует FAT в iso8859-1 — кириллица (ПРИЁМКА, отчёты) ломается; монтируем с utf8
   sed -i 's|mount -t ${fstype} -o ro,noatime "${devname}" $mountpoint|mount -t ${fstype} -o ro,noatime$([ "${fstype}" = vfat ] \&\& echo ,utf8,shortname=mixed) "${devname}" $mountpoint|' \
     "$R/usr/share/initramfs-tools/scripts/casper"
@@ -131,6 +141,8 @@ stage_image() {
   M=main; [ -d "$R/tmp/ird/main" ] || M=.
   MB="$R/tmp/ird/$M"
   for d in net infiniband gpu media sound bluetooth; do rm -rf "$MB/usr/lib/modules/$KV/kernel/drivers/$d"; done
+  # база оборудования udev (14 МБ) для поиска флешки не нужна (в самой системе она есть); initrd меньше — загрузчик читает быстрее
+  rm -f "$MB/usr/lib/udev/hwdb.bin" "$MB/etc/udev/hwdb.bin"
   rm -rf "$MB/usr/lib/modules/$KV/kernel/sound"
   # прошивки: только сетевых карт и видеокарт (прошивки USB-контроллеров, напр. Renesas, оставить — без них флешку не найти)
   for f in mellanox liquidio netronome qed qlogic bnx2 bnx2x cxgb4 mrvl ti-connectivity intel/ice intel/ish LENOVO \
@@ -160,7 +172,7 @@ stage_image() {
   mksquashfs "$R" "$U/casper/filesystem.squashfs" -noappend -comp zstd -Xcompression-level 15 \
      -e boot -e var/cache/apt -e tmp -wildcards -e 'var/log/*'
   printf '%s' "$(du -sx --block-size=1 "$R" | cut -f1)" > "$U/casper/filesystem.size"
-  echo "Priemka PC acceptance live $(date +%Y-%m-%d)" > "$U/.disk/info"
+  echo "Priemka PC acceptance live $(TZ=Europe/Moscow date "+%Y-%m-%d %H:%M")" > "$U/.disk/info"
   # загрузчики с подписью Microsoft/Canonical — из репозитория 26.04, без установки в систему
   EB=$CACHE/efi; rm -rf "$EB"; mkdir -p "$EB/x"
   mount_chroot

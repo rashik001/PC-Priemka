@@ -3,3 +3,4 @@ out/
 __pycache__/
 out-*.log
 build/uitest/shots/
+kit/desktop/ui.html

@@ -6,7 +6,7 @@
 
 - **Флешка** — FAT32 с меткой `PRIEMKA`, внутри Ubuntu 26.04 live (casper). Загрузка с **включённым Secure Boot**: shim подписан Microsoft, grub и ядро — Canonical, драйвер NVIDIA 615 (open) подписан Canonical.
 - `ПРИЁМКА/партия.json` — что должно быть, `ПРИЁМКА/отчёты/` — JSON + HTML по каждому ПК, `ПРИЁМКА/Приёмка.html` — сводка.
-- **Программа приёмки.html** — один файл для Chrome/Edge (Windows/Mac): работает с папкой ПРИЁМКА через File System Access API, офлайн (SheetJS и QR вшиты).
+- **Приёмка ПК.exe** (Windows 10/11) — одно окно: флешки находятся сами (метка PRIEMKA), позиции из ТЗ, таблица ответственных (ПФО), акт в Excel, архив и запись флешек (стереть / добавить томом без форматирования / обновить). Интерфейс — `kit/app/app.html` в WebView2 (`kit/desktop/priemka_app.py`, pywebview), диски — `kit/tools/flash-tool.ps1` с правами администратора только на время записи. Указывается, сколько флешек в приёмке, — пока вставлены не все, ответственные не раздаются.
 
 ## Проверки (~5 мин)
 
@@ -21,14 +21,16 @@
 
 ПК повторно узнаётся по заводским идентификаторам (UUID, серийники платы и дисков, MAC) и получает прежний номер.
 
-## Сборка (Mac с Apple Silicon)
+## Сборка (Windows, Docker Desktop)
 
 ```
-brew install colima docker qemu
-colima start --vm-type vz --vz-rosetta --cpu 6 --memory 4 --disk 60
-./build.sh            # rootfs (долго, кэшируется в томе priemka-cache) + образ
-./make-kit.sh         # out/Приёмка ПК — комплект для коллег
+MSYS_NO_PATHCONV=1 bash build.sh          # Git Bash: rootfs (долго, кэш в томе priemka-cache) + образ → out/usb
+MSYS_NO_PATHCONV=1 bash build.sh image    # только программа + образ
+pip install pywebview pyinstaller
+python make-kit.py                         # out/Приёмка ПК: «Приёмка ПК.exe» + система + инструкция
 ```
+
+Проверка программы без флешек: `PRIEMKA_FAKE_FLASHES="C:\t\D;C:\t\E"` (папки, в каждой ПРИЁМКА), `PRIEMKA_TEST_DIR=<папка>` — «обновление» пишет в папку без прав администратора.
 
 Проверки:
 - `build/uitest/run.sh "<шаги>"` — интерфейс в Xvfb с демо-железом, скриншоты в `build/uitest/shots`.
@@ -39,4 +41,4 @@ colima start --vm-type vz --vz-rosetta --cpu 6 --memory 4 --disk 60
 - `update-initramfs` в chroot видит ядро Docker → при установке пакетов заглушка, initrd собирается явно под ядро образа.
 - casper монтирует FAT в iso8859-1 → патч на `utf8,shortname=mixed`, иначе «ПРИЁМКА» превращается в `???????`.
 - mtools без `LANG=C.UTF-8` портит кириллические имена в образе.
-- macOS 26 монтирует FAT через FSKit: `ditto` пишет ~0,7 МБ/с и сыплет «Invalid argument» → Mac-скрипт копирует `dd bs=4m` и сверяет `cmp`. Прямой `dd` на `/dev/rdisk` даже от root не пускает (нужен «Полный доступ к диску»).
+- Загрузка (замеры с флешек 03.12): 31–35 с, из них ldconfig 5–7 с и console-setup 5–6 с — кэши строятся при сборке, службы замаскированы; hwdb.bin выкинут из initrd. Замеры каждой загрузки — `ПРИЁМКА/загрузка-диагностика.txt`.
