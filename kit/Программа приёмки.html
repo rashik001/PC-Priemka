@@ -581,6 +581,17 @@ async function loadFlash() {
   const byName = new Map(batches().map(b => [b.name, b.batch_id])), ids = new Set(byName.values());
   for (const r of st.reports) if (!ids.has(r.batch_id) && byName.has(r.batch_name)) { r._bidOrig = r.batch_id; r.batch_id = byName.get(r.batch_name); }
   await syncIdBase();
+  // флешки этой приёмки: если какой-то нет, новых ответственных не раздаём (иначе одно место уйдёт двум ПК)
+  if (st.acc) {
+    const on = st.flashes.filter(f => !f.err).map(f => f.station), was = (st.acc.stations || []).map(Number);
+    const all = [...new Set([...was, ...on])].sort((a, b) => a - b);
+    st.missingSt = all.filter(s => !on.includes(s));
+    if (all.length !== was.length) {
+      st.acc.stations = all;
+      for (const f of st.flashes) if (!f.err && f.acc && sigAcc(f.acc) === sigAcc(st.acc)) {
+        try { await writeFile(f.h, "партия.json", JSON.stringify({version: 2, ...st.acc}, null, 1)); } catch (e) {} }
+    }
+  } else st.missingSt = [];
   findDups();
   await assignOwners();
   st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number || a._st - b._st);
@@ -696,13 +707,23 @@ async function assignOwners() {
     r._owner = o; o._got.push(r);
   }
   const first = r => (r._grp || [r]).map(x => x.started || "").sort()[0] || "";
+  const hold = st.missingSt?.length;
+  if (hold) st.ownerWarn.push(`Не подключена флешка ${st.missingSt.join(", ")} — новые ответственные не назначаются, пока её не вставят (иначе одно место достанется двум ПК). Вставьте и нажмите «Обновить».`);
+  // лишние закрепления (раздали, когда были вставлены не все флешки) — оставляем самые ранние проверки, остальные на свободные места
+  if (!hold) for (const o of owners) if (o._got.length > o.count) {
+    o._got.sort((x, y) => first(x).localeCompare(first(y)) || x.number - y.number || x._st - y._st);
+    for (const r of o._got.splice(o.count)) {
+      st.ownerWarn.push(`${r.pc_id || "№" + pad(r.number)}: снят с ${o.fio}: закреплено больше ПК, чем по таблице (${o.count}) — переназначен на свободное место.`);
+      r.owner_released = {...r.owner, released: new Date().toISOString().slice(0, 16)}; delete r.owner; delete r._owner; dirty.add(r);
+    }
+  }
   const nums = new Set(), today = new Date().toISOString().slice(0, 16).replace("T", " ");
   for (const b of batches()) {
     const num = batchNum(b); nums.add(num);
     const rows = owners.filter(o => o.pos === num), need = rows.reduce((a, o) => a + o.count, 0);
     const free = st.reports.filter(r => r.batch_id === b.batch_id && !r._dup && !r._owner && r.verdict_code !== "fail" && r.verdict_code !== "progress")
       .sort((x, y) => first(x).localeCompare(first(y)) || x.number - y.number);
-    for (const o of rows) while (o._got.length < o.count && free.length) {
+    if (!hold) for (const o of rows) while (o._got.length < o.count && free.length) {
       const r = free.shift();
       r.owner = {key: okey(o), fio: o.fio, post: o.post, dept: o.dept, req: o.req, pos: o.pos, fixed: today};
       r._owner = o; o._got.push(r); dirty.add(r);
@@ -711,7 +732,7 @@ async function assignOwners() {
     const nm = `Позиция ${num || "?"}`;
     if (!rows.length) st.ownerWarn.push(`${nm}: в таблице ПФО нет ответственных.`);
     else if (b.count && need !== +b.count) st.ownerWarn.push(`${nm}: по ТЗ ${b.count} шт., по таблице ПФО ${need} шт.`);
-    if (free.length && rows.length) st.ownerWarn.push(`${nm}: годных ПК больше, чем по таблице (${need}) — лишним (${free.map(r => r.pc_id || "№" + pad(r.number)).join(", ")}) ответственный не назначен.`);
+    if (free.length && rows.length && !hold) st.ownerWarn.push(`${nm}: годных ПК больше, чем по таблице (${need}) — лишним (${free.map(r => r.pc_id || "№" + pad(r.number)).join(", ")}) ответственный не назначен.`);
   }
   for (const n of new Set(owners.map(o => o.pos))) if (!nums.has(n)) st.ownerWarn.push(`В таблице ПФО позиция ${n}, а в ТЗ такой нет.`);
   owners.forEach(o => o._got.sort((x, y) => first(x).localeCompare(first(y))));
