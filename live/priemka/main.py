@@ -376,6 +376,11 @@ class App:
             "screen": {"window": f"{self.W}x{self.H}", "tk_scaling": float(self.root.tk.call("tk", "scaling")),
                        "xrandr": read("/run/priemka-xrandr.txt")[:4000]},
         }
+        # ID для маркера на корпусе: цифра флешки + 3 знака, не повторяется между приёмками
+        if prev and prev.get("pc_id"):
+            self.rep.update(pc_id=prev["pc_id"], id_n=prev.get("id_n"))
+        elif self.flash:
+            self.rep["id_n"], self.rep["pc_id"] = storage.next_pc_id(self.flash)
         if prev and prev.get("serial_entered"):  # перепроверка: серийник, введённый оператором, сохраняем
             self.rep.update({k: prev[k] for k in ("serial", "serial_entered", "serial_kind", "serial_auto") if k in prev})
         self.rep["compare"] = specmod.compare_position(self.batch, self.inv)
@@ -944,7 +949,7 @@ class App:
         fr = self.clear(col)
         top = tk.Frame(fr, bg=col)
         top.pack(fill="x")
-        self.label(top, f"№{self.rep['number']:02d}", "big", "#fff").pack(side="left")
+        self.label(top, self.rep.get("pc_id") or f"№{self.rep['number']:02d}", "big", "#fff").pack(side="left")
         self.label(top, self.rep["verdict"], "big", "#fff").pack(side="left", padx=40)
         ok_saved = bool(self.flash) and not (self.batch_warning or "").startswith(("Не удалось", "Флешка недоступна"))
         saved = (f"Отчёт сохранён на флешку: ПРИЁМКА/отчёты/{storage.report_base(self.rep)}.html"
@@ -952,7 +957,7 @@ class App:
                  "ОТЧЁТ НЕ СОХРАНЁН: " + (self.batch_warning or "флешка недоступна") +
                  " — выньте и снова вставьте флешку (лучше в другой порт), подождите 5 секунд и нажмите S.")
         # подпись, кнопки и серийный № — первыми и внизу, таблица над ними прокручивается
-        self.label(fr, saved + "   После ввода серийного номера ПК выключится — вставьте флешку в следующий компьютер.",
+        self.label(fr, saved + "   Впишите серийный № и Enter — покажу ID для маркера, потом ПК выключится.",
                    "tiny", "#fff", bgc=col, wrap=int(self.W * 0.9)).pack(side="bottom", anchor="w", pady=(8, 0))
         btns = [("Комментарий  [F3]", ["f3", "c"], "#444", lambda: self._keep_serial(self.comment)),
                 ("Перезагрузка  [F5]", ["f5", "r"], "#444", lambda: self._keep_serial(self.reboot))]
@@ -1060,7 +1065,21 @@ class App:
             self.finish()  # не записалось — показать итог с кнопкой «Сохранить ещё раз», не выключать
             return
         self._save_log()
-        self.poweroff()
+        self.mark_screen()
+
+    def mark_screen(self):
+        """Последний экран: ID крупно — оператор пишет его маркером на корпусе, Enter — выключить."""
+        pid = self.rep.get("pc_id")
+        if not pid:
+            return self.poweroff()
+        fr = self.clear("#111")
+        self.label(fr, "Подпишите маркером на корпусе ПК:", "title", "#fff", "#111").pack(anchor="center", pady=(int(30 * self.s), 0))
+        self.label(fr, pid, "huge", "#ffd400", "#111").pack(anchor="center")
+        self.label(fr, f"№{self.rep['number']:02d} · серийный № {self.rep.get('serial_entered', '')}"
+                       f"{' (плата)' if self.rep.get('serial_kind') == 'board' else ''} · отчёт сохранён",
+                   "text", "#bbb", "#111").pack(anchor="center")
+        self.buttons(fr, [("Подписал — выключить  [Enter]", ["return", "p"], "#1a7f37", self.poweroff),
+                          ("Назад  [Esc]", ["escape"], "#444", self.finish)])
 
     def verdict_table(self, tbl):
         """Итог: таблица сверки (компонент · параметр · заявлено · по факту · ✔/✘), под ней — проверки."""

@@ -191,13 +191,43 @@ def find_inspected(root, batch_id, uid=None):
     return best
 
 
-def station(root):
-    """Номер флешки в приёмке (1, 2, 3…) из ПРИЁМКА/флешка.json — его пишет программа приёмки на ПК."""
+def flash_info(root):
+    """ПРИЁМКА/флешка.json: {"station": номер флешки, "id_base": сколько ID флешка уже выдала во ВСЕХ приёмках}.
+    Пишет программа приёмки на ПК; файл переживает «Начать новую приёмку» и обновление образа."""
     try:
         with open(os.path.join(root, "флешка.json"), encoding="utf-8") as f:
-            return max(1, int(json.load(f).get("station") or 1))
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def station(root):
+    try:
+        return max(1, int(flash_info(root).get("station") or 1))
     except Exception:
         return 1
+
+
+# ID ПК для маркера на корпусе: цифра флешки + 3 знака (без похожих 0/O, 1/I/L, Q).
+# Счётчик флешки идёт только вперёд (через все приёмки), код — перестановка счётчика: 27000 разных на флешку.
+ID_ABC = "23456789ABCDEFGHJKMNPRSTUVWXYZ"
+
+
+def id_code(n):
+    v = (n * 7919 + 4321) % 27000
+    return ID_ABC[v // 900] + ID_ABC[v // 30 % 30] + ID_ABC[v % 30]
+
+
+def next_pc_id(root):
+    """(счётчик, ID) — следующий свободный: больше всех выданных этой флешкой (по отчётам и по флешка.json)."""
+    info = flash_info(root)
+    try:
+        base = int(info.get("id_base") or 0)
+    except Exception:
+        base = 0
+    used = [int(r.get("id_n") or 0) for r in all_reports(root)]
+    n = max(used + [base]) + 1
+    return n, f"{station(root)}{id_code(n)}"
 
 
 def next_number(root, acc):

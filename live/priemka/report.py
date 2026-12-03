@@ -54,7 +54,7 @@ def _page(title, body):
 def pc_html(rep):
     inv = rep.get("inventory", {})
     b = inv.get("board", {})
-    out = [f'<div class="head"><span class="num">№{rep["number"]:02d}</span>{verdict_badge(rep)}</div>',
+    out = [f'<div class="head"><span class="num">{e(rep.get("pc_id") or "")} №{rep["number"]:02d}</span>{verdict_badge(rep)}</div>',
            f'<h1>{e(rep.get("batch_name", ""))}</h1>',
            f'<div class="mut">Проверка {e(rep.get("started", ""))}'
            f'{" — " + e(rep["finished"][11:16]) if rep.get("finished") else ""}'
@@ -189,11 +189,12 @@ def _table(reps, show_batch=False):
     if not reps:
         return '<p class="mut">Пока ни одного ПК.</p>'
     rows = ["<table><tr><th>№</th>" + ("<th>Позиция</th>" if show_batch else "") +
-            "<th>Серийный №</th><th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>"]
+            "<th>ID</th><th>Серийный №</th><th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>"]
     for r in reps:
         probs = "; ".join(r.get("problems", [])) or "—"
         rows.append(f'<tr class="r-{r.get("verdict_code", "")}"><td><b>{r.get("number", 0):02d}</b></td>' +
                     (f"<td>{e(r.get('batch_name'))}</td>" if show_batch else "") +
+                    f'<td><b>{e(r.get("pc_id") or "")}</b></td>'
                     f'<td><a href="отчёты/{e(base_name(r))}.html">{e(serial_text(r))}</a></td>'
                     f'<td class="st">{e(r.get("mac") or _mac(r))}</td>'
                     f'<td class="st">{ICON.get(r.get("verdict_code"), "…")} {e(r.get("verdict") or "не завершена")}</td>'

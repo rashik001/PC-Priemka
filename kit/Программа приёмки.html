@@ -36,7 +36,7 @@ th{font-size:12px;color:var(--mut);font-weight:600}
 .hide{display:none!important}
 .msg{padding:10px 14px;border-radius:8px;background:var(--soft);margin:10px 0}
 .msg.err{background:#fdecea;color:#8a1c1c}.msg.warn{background:#fff4d6;color:#6b4200}.msg ul{margin:6px 0 0;padding-left:20px}
-tr.dup td{background:#fff4d6}tr.serdup td{background:#fdecea}.fl{display:inline-flex;gap:8px;align-items:center;border:1px solid #ddd;border-radius:8px;padding:6px 10px;margin:6px 8px 0 0}
+tr.dup td{background:#fff4d6}tr.serdup td{background:#fdecea}td.pid{font-weight:700;font-size:15px;white-space:nowrap;letter-spacing:.5px}.fl{display:inline-flex;gap:8px;align-items:center;border:1px solid #ddd;border-radius:8px;padding:6px 10px;margin:6px 8px 0 0}
 .fl b{font-size:15px}.fl .x{cursor:pointer;color:#999}.fl.bad{border-color:#e0a800;background:#fff8e1}.msg.ok{background:#e6f4ea;color:#14532d}
 .bl{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}.bl .grow{flex:1;min-width:0}
 .disk{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:8px}
@@ -110,10 +110,18 @@ a{color:var(--acc);cursor:pointer}
     <div id="batchList"></div>
     <div class="row" style="margin-top:14px">
       <button class="b" id="loadTZ">Загрузить ТЗ (.docx)</button><input type="file" id="tzFile" accept=".docx" class="hide">
+      <button class="b" id="loadPFO">Загрузить таблицу ответственных (.xlsx)</button><input type="file" id="pfoFile" accept=".xlsx,.xls" class="hide">
       <button class="b g" id="addBatch">+ Позиция вручную</button>
       <button class="b g" id="newAcc">Начать новую приёмку…</button>
     </div>
     <div id="listMsg"></div>
+  </div>
+  <div class="card hide" id="ownersCard">
+    <h2>Ответственные лица (таблица ПФО)</h2>
+    <p class="mut small">Из таблицы: отдел, позиция ТЗ, количество, заявка, ФИО и должность. Проверенные годные ПК каждой позиции раздаются ответственным по порядку
+      проверки и по количеству из таблицы — в акте отдельные столбцы «Ответственный» и «Отдел», в Excel — лист «По ответственным».</p>
+    <div id="ownersWarn"></div>
+    <div id="ownersBody"></div>
   </div>
   <div class="card hide" id="tzCard">
     <h2 id="tzTitle"></h2>
@@ -309,7 +317,7 @@ const TESTS = {quick: {cpu_s: 30, ram_s: 60, disk_s: 8, gpu_s: 30}, std: {cpu_s:
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const st = {flash: null, flashes: [], acc: null, reports: [], edit: null, dupGroups: [], serDups: [], numDups: []};
+const st = {flash: null, flashes: [], acc: null, reports: [], edit: null, dupGroups: [], serDups: [], numDups: [], idDups: [], ownerWarn: []};
 const ICON = {ok: "✅", warn: "⚠️", fail: "❌"};
 
 $("gpuList").innerHTML = GPUS.map(g => `<option value="${g.m}">`).join("");
@@ -530,9 +538,11 @@ st.flashes = [];
 const sigAcc = a => a ? (a.acceptance_id || "") + "|" + a.batches.map(b => b.batch_id).sort().join(",") : "";
 async function addFlashHandle(h, save = true) {
   for (const f of st.flashes) { try { if (await f.h.isSameEntry(h)) return "same"; } catch (e) {} }
-  let s = +((await readJSON(h, "флешка.json")) || {}).station || 0;
+  const info = (await readJSON(h, "флешка.json")) || {};
+  let s = +info.station || 0;
   const used = new Set(st.flashes.map(f => f.station));
-  if (!s || used.has(s)) { s = 1; while (used.has(s)) s++; await writeFile(h, "флешка.json", JSON.stringify({station: s})); }
+  if (!s || used.has(s)) { s = 1; while (used.has(s)) s++;
+    await writeFile(h, "флешка.json", JSON.stringify({...info, station: s, id_base: Math.max(+info.id_base || 0, idKnown()[s] || 0)})); }
   st.flashes.push({h, station: s});
   st.flashes.sort((a, b) => a.station - b.station);
   if (save) await hset("flashes", st.flashes.map(f => f.h));
@@ -570,11 +580,13 @@ async function loadFlash() {
   // на флешку позиции записали отдельно (другой id) — сопоставляем по названию позиции
   const byName = new Map(batches().map(b => [b.name, b.batch_id])), ids = new Set(byName.values());
   for (const r of st.reports) if (!ids.has(r.batch_id) && byName.has(r.batch_name)) { r._bidOrig = r.batch_id; r.batch_id = byName.get(r.batch_name); }
+  await syncIdBase();
   findDups();
+  assignOwners();
   st.reports.sort((a, b) => (a.batch_id || "").localeCompare(b.batch_id || "") || a.number - b.number || a._st - b._st);
   $("flashState").textContent = (st.flashes.length > 1 ? `флешек: ${st.flashes.length}` : "флешка: " + st.flash.name) + (st.acc ? " · " + accTitle() : "");
   $("reload").classList.remove("hide"); $("addFlash").classList.remove("hide");
-  renderFlashList(); renderFlash(); renderBatchList();
+  renderFlashList(); renderFlash(); renderBatchList(); renderOwners();
 }
 function renderFlashList() {
   const multi = st.flashes.length > 1, main = sigAcc(st.acc);
@@ -613,6 +625,95 @@ $("addFlash").onclick = async () => {
 };
 $("reload").onclick = loadFlash;
 
+// ---------- ID ПК (цифра флешки + 3 знака) ----------
+// Флешка выдаёт ID по своему счётчику (id_n), который идёт только вперёд через все приёмки. Чтобы после «Начать новую
+// приёмку» (отчёты стёрты) или переформатирования флешки ID не повторились, выданный максимум хранится и на флешке
+// (флешка.json → id_base), и в этом браузере.
+function idKnown() { try { return JSON.parse(localStorage.getItem("priemka-ids") || "{}"); } catch (e) { return {}; } }
+async function syncIdBase() {
+  const known = idKnown();
+  for (const f of st.flashes) {
+    if (f.err) continue;
+    const info = (await readJSON(f.h, "флешка.json")) || {};
+    const mx = Math.max(+info.id_base || 0, known[f.station] || 0, ...st.reports.filter(r => r._st === f.station).map(r => +r.id_n || 0));
+    known[f.station] = mx;
+    if ((+info.id_base || 0) < mx) { try { await writeFile(f.h, "флешка.json", JSON.stringify({...info, station: f.station, id_base: mx})); } catch (e) {} }
+  }
+  try { localStorage.setItem("priemka-ids", JSON.stringify(known)); } catch (e) {}
+}
+
+// ---------- ответственные (таблица ПФО) ----------
+const batchNum = b => +b.num || +((/^Позиция\s+(\d+)/i.exec(b.name || "") || [])[1]) || 0;
+async function readPFO(buf) {
+  const wb = XLSX.read(buf, {type: "array"});
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {header: 1, raw: false, defval: ""});
+  const h = rows.findIndex(r => r.some(c => /фио/i.test(c)) && r.some(c => /позиц/i.test(c)));
+  if (h < 0) throw new Error("не найдены столбцы «Позиция ТЗ» и «ФИО»");
+  const H = rows[h].map(c => String(c).toLowerCase());
+  const col = re => H.findIndex(c => re.test(c));
+  const c = {dept: col(/отдел/), pos: col(/позиц/), cnt: col(/кол/), req: col(/заявк/), fio: col(/фио/), post: col(/должн/), src: col(/источ/)};
+  const out = []; let last = {};
+  for (const r of rows.slice(h + 1)) {
+    const g = k => c[k] >= 0 ? String(r[c[k]] ?? "").replace(/\s+/g, " ").trim() : "";
+    if (/^итого/i.test(g("dept"))) break;
+    const pos = parseInt(g("pos")), count = parseInt(g("cnt"));
+    if (!pos || !count) continue;
+    // объединённые ячейки (одно лицо на несколько строк) — значение только в первой строке
+    if (g("fio")) last = {dept: g("dept"), fio: g("fio"), post: g("post")};
+    out.push({pos, count, req: g("req"), source: g("src"), dept: g("dept") || last.dept || "", fio: g("fio") || last.fio || "", post: g("post") || last.post || ""});
+  }
+  return out;
+}
+function assignOwners() {
+  for (const r of st.reports) delete r._owner;
+  st.ownerWarn = [];
+  const owners = st.acc?.owners || [];
+  if (!owners.length) return;
+  const first = r => (r._grp || [r]).map(x => x.started || "").sort()[0] || "";
+  const nums = new Set();
+  for (const b of batches()) {
+    const num = batchNum(b); nums.add(num);
+    const rows = owners.filter(o => o.pos === num), need = rows.reduce((a, o) => a + o.count, 0);
+    const pcs = st.reports.filter(r => r.batch_id === b.batch_id && !r._dup && r.verdict_code !== "fail" && r.verdict_code !== "progress")
+      .sort((x, y) => first(x).localeCompare(first(y)) || x.number - y.number);
+    let i = 0;
+    for (const o of rows) { o._got = []; for (let k = 0; k < o.count && i < pcs.length; k++) { pcs[i]._owner = o; o._got.push(pcs[i++]); } }
+    const nm = `Позиция ${num || "?"}`;
+    if (!rows.length) st.ownerWarn.push(`${nm}: в таблице ПФО нет ответственных.`);
+    else if (b.count && need !== +b.count) st.ownerWarn.push(`${nm}: по ТЗ ${b.count} шт., по таблице ПФО ${need} шт.`);
+    if (pcs.length > need && rows.length) st.ownerWarn.push(`${nm}: годных ПК ${pcs.length}, по таблице нужно ${need} — лишним (${pcs.slice(need).map(r => r.pc_id || "№" + pad(r.number)).join(", ")}) ответственный не назначен.`);
+  }
+  for (const n of new Set(owners.map(o => o.pos))) if (!nums.has(n)) st.ownerWarn.push(`В таблице ПФО позиция ${n}, а в ТЗ такой нет.`);
+}
+function renderOwners() {
+  const owners = st.acc?.owners || [];
+  $("ownersCard").classList.toggle("hide", !owners.length);
+  if (!owners.length) return;
+  $("ownersWarn").innerHTML = st.ownerWarn?.length ? `<div class="msg warn"><ul>${st.ownerWarn.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>` : `<div class="msg ok">Количество по таблице ПФО совпадает с ТЗ.</div>`;
+  $("ownersBody").innerHTML = `<table><tr><th>Отдел</th><th>Позиция ТЗ</th><th>Кол-во</th><th>Заявка</th><th>ФИО</th><th>Должность</th><th>Назначены ПК (ID)</th></tr>` +
+    owners.map(o => `<tr><td>${esc(o.dept)}</td><td>${o.pos}</td><td>${o.count}</td><td>${esc(o.req)}</td><td><b>${esc(o.fio)}</b></td><td class="small">${esc(o.post)}</td>
+      <td>${(o._got || []).length}/${o.count}${o._got?.length ? ": " + esc(o._got.map(r => r.pc_id || "№" + pad(r.number)).join(", ")) : ""}</td></tr>`).join("") + "</table>";
+}
+$("loadPFO").onclick = () => {
+  if (!st.flash) return msg("listMsg", "Сначала выберите флешку на вкладке «Флешка и отчёты».", "err");
+  if (!batches().length) return msg("listMsg", "Сначала загрузите ТЗ — ответственные привязываются к позициям ТЗ.", "err");
+  $("pfoFile").value = ""; $("pfoFile").click();
+};
+$("pfoFile").onchange = async () => {
+  const f = $("pfoFile").files[0]; if (!f) return;
+  try {
+    const owners = await readPFO(await f.arrayBuffer());
+    if (!owners.length) return msg("listMsg", `В файле «${esc(f.name)}» не найдено строк с позицией, количеством и ФИО.`, "err");
+    await loadFlash();
+    if (st.acc.owners?.length && !confirm(`Ответственные уже загружены (${st.acc.owners.length} строк). Заменить из «${f.name}»?`)) return;
+    st.acc.owners = owners; st.acc.owners_file = f.name;
+    await writeAcc();
+    msg("listMsg", `Таблица ответственных загружена: строк ${owners.length}, ПК ${owners.reduce((a, o) => a + o.count, 0)}, лиц ${new Set(owners.map(o => o.fio)).size}. Записано на флешки.`, "ok");
+    $("ownersCard").scrollIntoView({behavior: "smooth"});
+  } catch (e) { msg("listMsg", "Не удалось прочитать таблицу: " + esc(e.message), "err"); }
+};
+
 // ---------- дубли ----------
 // один ПК — по железу (MAC встроенных сетевых карт, серийные номера дисков): несколько отчётов = проверяли повторно
 // (на той же или другой флешке) — в акт идёт последняя. Один введённый серийник у разных ПК — ошибка ввода.
@@ -629,7 +730,7 @@ const numLabel = r => `№${pad(r.number)}` + (st.flashes.length > 1 ? ` (фле
 function findDups() {
   const R = st.reports, par = R.map((_, i) => i), root = i => par[i] === i ? i : (par[i] = root(par[i])), seen = new Map();
   R.forEach((r, i) => {
-    for (const k of ["_dup", "_serDup", "_numDup", "_grp"]) delete r[k];
+    for (const k of ["_dup", "_serDup", "_numDup", "_idDup", "_grp"]) delete r[k];
     for (const k of hwKeys(r)) { if (seen.has(k)) par[root(i)] = root(seen.get(k)); else seen.set(k, i); }
   });
   const groups = new Map();
@@ -647,6 +748,8 @@ function findDups() {
     return [...m.values()].filter(l => new Set(l.map(r => r._grp)).size > 1); };
   st.serDups = by(r => serKey(r).length >= 3 ? serKey(r) : "");
   st.serDups.forEach(l => l.forEach(r => r._serDup = l.filter(x => x._grp !== r._grp)));
+  st.idDups = by(r => r.pc_id || "");
+  st.idDups.forEach(l => l.forEach(r => r._idDup = l.filter(x => x._grp !== r._grp)));
   st.numDups = by(r => r.number ? String(r.number) : "").map(l => l.filter(r => !r._dup)).filter(l => new Set(l.map(r => r._grp)).size > 1);
   st.numDups.forEach(l => l.forEach(r => r._numDup = l.filter(x => x !== r)));
 }
@@ -655,6 +758,7 @@ function dupNote(r) {
   if (r._dup) out.push(`повтор: этот ПК проверен позже — ${numLabel(r._dup)}`);
   else if (r._grp?.length > 1) out.push(`проверялся ${r._grp.length} раза, это последняя проверка (${r._grp.slice(1).map(numLabel).join(", ")} — старые)`);
   if (r._serDup) out.push(`серийный № «${r.serial_entered}» введён и у другого ПК: ${r._serDup.map(numLabel).join(", ")}`);
+  if (r._idDup) out.push(`ID ${r.pc_id} уже есть у другого ПК: ${r._idDup.map(numLabel).join(", ")} — переписать маркером`);
   if (r._numDup) out.push(`тот же номер у другого ПК: ${r._numDup.map(numLabel).join(", ")}`);
   return out.join("\n");
 }
@@ -665,6 +769,8 @@ function dupHtml() {
     li(st.dupGroups.map(g => `<li>${esc(serialOf(g[0]))}: последняя ${esc(numLabel(g[0]))}, старые ${esc(g.slice(1).map(numLabel).join(", "))}</li>`)) + "</div>";
   if (st.serDups.length) h += `<div class="msg err"><b>Один серийный № введён у разных компьютеров</b> — проверьте по коробкам, ошибка ввода:` +
     li(st.serDups.map(l => `<li><b>${esc(l[0].serial_entered)}</b> — ${esc(l.map(numLabel).join(", "))}</li>`)) + "</div>";
+  if (st.idDups.length) h += `<div class="msg err"><b>Одинаковый ID у разных ПК</b> (флешки не добавлены в программу до приёмки?):` +
+    li(st.idDups.map(l => `<li><b>${esc(l[0].pc_id)}</b> — ${esc(l.map(numLabel).join(", "))}</li>`)) + "</div>";
   if (st.numDups.length) h += `<div class="msg warn"><b>Одинаковые номера у разных ПК</b> (флешки были без номеров) — различайте по флешке и серийнику:` +
     li(st.numDups.map(l => `<li>№${pad(l[0].number)} — ${esc(l.map(r => `флешка ${r._st}: ${serialOf(r)}`).join("; "))}</li>`)) + "</div>";
   if (!h && st.reports.length) h = `<div class="msg ok">Дублей нет: каждый ПК проверен один раз, серийные номера не повторяются.</div>`;
@@ -723,10 +829,10 @@ function renderFlash() {
 function table(list, showBatch) {
   if (!list.length) return `<p class="mut">Отчётов пока нет.</p>`;
   const multi = st.flashes.length > 1;
-  return `<table><tr><th>№</th>${multi ? "<th>Флешка</th>" : ""}${showBatch ? "<th>Позиция</th>" : ""}<th>Серийный №</th><th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>` +
+  return `<table><tr><th>№</th><th>ID</th>${multi ? "<th>Флешка</th>" : ""}${showBatch ? "<th>Позиция</th>" : ""}<th>Серийный №</th>${st.acc?.owners?.length ? "<th>Ответственный</th>" : ""}<th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>` +
     list.map(r => { const dn = dupNote(r);
-      return `<tr class="${r._serDup ? "serdup" : r._dup || r._numDup ? "dup" : ""}"><td><b>${pad(r.number)}</b></td>${multi ? `<td>${r._st}</td>` : ""}${showBatch ? `<td>${esc(r.batch_name)}</td>` : ""}
-      <td><a data-k="${r._fl}" data-f="${esc(r._name.replace(/\.json$/, ".html"))}">${esc(serialOf(r))}</a></td><td style="white-space:nowrap">${esc(macOf(r))}</td><td>${verdictCell(r)}</td>
+      return `<tr class="${(r._serDup || r._idDup) ? "serdup" : r._dup || r._numDup ? "dup" : ""}"><td><b>${pad(r.number)}</b></td><td class="pid">${esc(r.pc_id || "")}</td>${multi ? `<td>${r._st}</td>` : ""}${showBatch ? `<td>${esc(r.batch_name)}</td>` : ""}
+      <td><a data-k="${r._fl}" data-f="${esc(r._name.replace(/\.json$/, ".html"))}">${esc(serialOf(r))}</a></td>${st.acc?.owners?.length ? `<td class="small">${r._owner ? `<b>${esc(r._owner.fio)}</b><br>${esc(r._owner.dept)}` : "—"}</td>` : ""}<td style="white-space:nowrap">${esc(macOf(r))}</td><td>${verdictCell(r)}</td>
       <td class="small">${dn ? `<b style="color:${r._serDup ? "var(--bad,#b00)" : "#8a5a00"}">${br(dn)}</b><br>` : ""}${esc((r.problems || []).join("; ") || "—")}</td><td class="small">${esc((r.started || "").slice(0, 16))}</td></tr>`; }).join("") + "</table>";
 }
 async function openReport(name, k = 0) {
@@ -930,7 +1036,7 @@ $("tzSave").onclick = async () => {
   st.acc.batches = st.tz.pos.map(p => {
     const name = `Позиция ${p.num} — ${p.title}`, same = cur.find(b => b.name === name);  // та же позиция — тот же id: отчёты и эталон сохраняются
     return {batch_id: same?.batch_id || `${today}-poz${p.num}-${Math.random().toString(36).slice(2, 6)}`, name, created: same?.created || today,
-            count: p.count, ktru: p.ktru, source: st.tz.file, reqs: p.reqs, spec: {}, tests: same?.tests || std};
+            num: p.num, count: p.count, ktru: p.ktru, source: st.tz.file, reqs: p.reqs, spec: {}, tests: same?.tests || std};
   });
   await writeAcc();
   $("tzCard").classList.add("hide"); st.tz = null;
@@ -1002,16 +1108,18 @@ function diskData(r) {
   return d ? [d, ` (эталон №${String(ref.number).padStart(2, "0")})`] : [{}, ""];
 }
 function actRows() {
-  const all = $("actDups")?.checked, multi = st.flashes.length > 1;
+  const all = $("actDups")?.checked, multi = st.flashes.length > 1, owners = !!st.acc?.owners?.length;
   return curReports().filter(r => all || !r._dup).sort((a, b) => a.number - b.number || a._st - b._st).map(r => {
     const i = inv(r), b = i.board || {}, ds = i.disks || [], [dd, src] = diskData(r);
     const per = f => ds.map(f).join("\n");
     const refDisk = d => dd[d.dev] || Object.values(dd).find(x => x && x.model === d.model) || {};
     return {
       "№": String(r.number).padStart(2, "0"),
+      "ID": r.pc_id || "",
       ...(multi ? {"Флешка": String(r._st)} : {}),
       "Позиция": r.batch_name || "",
       "Серийный № ПК": serialOf(r),
+      ...(owners ? {"Ответственный": r._owner ? `${r._owner.fio}${r._owner.post ? ", " + r._owner.post : ""}` : "", "Отдел": r._owner?.dept || "", "Заявка": r._owner?.req || ""} : {}),
       "MAC": macOf(r),
       "Плата": `${vendor(b.vendor)} ${b.model || ""}`.trim(),
       "Процессор": tidy(i.cpu?.model),
@@ -1039,6 +1147,7 @@ function actCell(c, v, r, i) {
   if (c === "Инв. номер") return `<td><input data-i="${i}" class="invno" value="${esc(v)}" style="width:110px"></td>`;
   if (c === "Вердикт") return `<td class="nw">${verdictCell(r._r)}</td>`;
   if (c === "Замечания") return `<td style="min-width:260px">${v ? "<ul>" + v.split("\n").map(x => `<li>${esc(x)}</li>`).join("") + "</ul>" : "—"}</td>`;
+  if (c === "ID") return `<td class="pid">${esc(v)}</td>`;
   if (c === "Дубли") return `<td style="min-width:180px;color:${r._r._serDup ? "#b00" : "#8a5a00"};font-weight:600">${v ? br(v) : "—"}</td>`;
   if (c === "Допсоглашение") return `<td style="min-width:200px;color:var(--warn)">${v ? "<ul>" + v.split("\n").map(x => `<li>${esc(x)}</li>`).join("") + "</ul>" : "—"}</td>`;
   if (["№", "MAC", "Тип", "Интерфейс", "Объём, ГБ", "Чтение, МБ/с", "Запись, МБ/с", "Дата проверки"].includes(c)) return `<td class="nw">${br(v)}</td>`;
@@ -1053,7 +1162,7 @@ function renderAct() {
     <p><b>${esc(accTitle())}</b> · позиций: ${batches().length}<br>
     ${st.flashes.length > 1 ? `Флешек: ${st.flashes.length} · ` : ""}Проверено ПК: ${rows.filter(r => !r._r._dup).length}${totalCount() ? " из " + totalCount() : ""} · годен: ${n("ok")} · с замечаниями: ${n("warn")} · не годен: ${n("fail")}</p>
     ${rows.length ? `<div class="actwrap"><table class="act"><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
-      rows.map((r, i) => `<tr class="${r._r._serDup ? "serdup" : r._r._dup || r._r._numDup ? "dup" : ""}">${cols.map(c => actCell(c, r[c], r, i)).join("")}</tr>`).join("") + "</table></div>" : `<p class="mut">Отчётов этой приёмки пока нет.</p>`}
+      rows.map((r, i) => `<tr class="${(r._r._serDup || r._r._idDup) ? "serdup" : r._r._dup || r._r._numDup ? "dup" : ""}">${cols.map(c => actCell(c, r[c], r, i)).join("")}</tr>`).join("") + "</table></div>" : `<p class="mut">Отчётов этой приёмки пока нет.</p>`}
     ${dupHtml().includes("msg ok") ? "" : `<div class="noprint">${dupHtml()}</div>`}<h3 style="margin-top:30px">Позиции</h3>${batches().map(b => `<p>${esc(b.name)}${b.count ? ` (${b.count} шт.)` : ""}: ${esc(specText(b.spec, b))}</p>`).join("")}
     <p style="margin-top:40px">Приёмку провели: _______________________ / _______________ /&nbsp;&nbsp;&nbsp;«___» __________ 20__ г.</p>`;
   d.querySelectorAll(".invno").forEach(inp => inp.onchange = async () => {
@@ -1083,8 +1192,22 @@ function actWorkbook() {
                 ...batches().map(b => [`${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${specText(b.spec, b)}`]), []];
   const ws = XLSX.utils.aoa_to_sheet(head);
   XLSX.utils.sheet_add_json(ws, rows, {origin: "A" + (head.length + 1)});
-  ws["!cols"] = [5, ...(st.flashes.length > 1 ? [7] : []), 26, 16, 18, 24, 26, 18, 24, 30, 7, 14, 9, 12, 12, 18, 20, 40, 50, 16, 14, 40].map(w => ({wch: w}));
+  ws["!cols"] = [5, 7, ...(st.flashes.length > 1 ? [7] : []), 26, 16, 18, 24, 26, 18, 24, 30, 7, 14, 9, 12, 12, 18, 20, 40, 50, 16, 14, 40].map(w => ({wch: w}));
+  if (st.acc?.owners?.length) {  // столбцы ответственного идут после серийного №
+    const c = ws["!cols"], at = st.flashes.length > 1 ? 5 : 4; c.splice(at, 0, {wch: 34}, {wch: 16}, {wch: 12});
+  }
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Акт");
+  if (st.acc?.owners?.length) {  // кому какие ПК — для передачи
+    const list = [];
+    for (const o of st.acc.owners) for (const r of o._got || []) list.push({"ФИО": o.fio, "Должность": o.post, "Отдел": o.dept, "Заявка": o.req,
+      "Позиция ТЗ": o.pos, "ID": r.pc_id || "", "№": pad(r.number), "Серийный № ПК": serialOf(r), "MAC": macOf(r),
+      "Вердикт": String(r.verdict || "").replace(" · НУЖНО ДОПСОГЛАШЕНИЕ", "")});
+    for (const o of st.acc.owners) for (let k = (o._got || []).length; k < o.count; k++)
+      list.push({"ФИО": o.fio, "Должность": o.post, "Отдел": o.dept, "Заявка": o.req, "Позиция ТЗ": o.pos, "ID": "— ещё не проверен —"});
+    const w2 = XLSX.utils.json_to_sheet(list);
+    w2["!cols"] = [18, 24, 16, 11, 10, 8, 6, 18, 18, 22].map(w => ({wch: w}));
+    XLSX.utils.book_append_sheet(wb, w2, "По ответственным");
+  }
   return wb;
 }
 function actFileName() { return `Акт ${slug(accTitle())} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
@@ -1137,7 +1260,7 @@ if (!window.showDirectoryPicker) { $("noFS").classList.remove("hide"); document.
     $("pickFlash").textContent = hs.length > 1 ? `Открыть флешки снова (${hs.length})` : "Открыть флешку снова";
     $("pickFlash").onclick = async () => { $("pickFlash").onclick = old; $("pickFlash").textContent = "Выбрать папку ПРИЁМКА на флешке"; await open(true); }; } } catch (e) {}
 })();
-window.__priemka = {st, readTZ, actRows, loadFlash, addFlashHandle, findDups, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook, openForm, deleteBatch, renderBatchList};
+window.__priemka = {st, readTZ, readPFO, actRows, loadFlash, addFlashHandle, findDups, assignOwners, fillForm, renderLabels, renderAct, archiveBatch, actWorkbook, openForm, deleteBatch, renderBatchList};
 renderBatchList();
 </script>
 </body>
