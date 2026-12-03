@@ -463,6 +463,14 @@ def identity(inv):
     return sorted(ids)
 
 
+def board_serial():
+    """S/N материнской платы — только по кнопке оператора «нет серийника ПК» (в инвентаризацию не собираем)."""
+    if DEMO:
+        return "BSN-DEMO-0042"
+    v = read("/sys/class/dmi/id/board_serial")
+    return "" if is_junk(v) else v.strip()
+
+
 def primary_mac(inv):
     """MAC встроенной сетевой карты (проводной), иначе любой — в реестр рядом с серийным номером."""
     net = [n for n in inv.get("network", []) if n.get("mac") and n["mac"] != "00:00:00:00:00:00"]

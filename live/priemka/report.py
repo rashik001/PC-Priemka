@@ -39,6 +39,12 @@ def base_name(rep):
     return f"{rep['number']:02d}_{rep['started'][:10]}_{rep['serial']}"
 
 
+def serial_text(rep):
+    """Серийный № для отчёта/реестра: введённый оператором (с коробки/паспорта или S/N платы)."""
+    s = rep.get("serial_entered") or rep.get("serial") or ""
+    return s + (" (S/N платы)" if rep.get("serial_kind") == "board" else "" if rep.get("serial_entered") else " (авто)")
+
+
 def _page(title, body):
     return (f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -52,7 +58,7 @@ def pc_html(rep):
            f'<h1>{e(rep.get("batch_name", ""))}</h1>',
            f'<div class="mut">Проверка {e(rep.get("started", ""))}'
            f'{" — " + e(rep["finished"][11:16]) if rep.get("finished") else ""}'
-           f' · серийный № {e(rep.get("serial"))}'
+           f' · серийный № {e(serial_text(rep))}'
            f'{" · MAC " + e(rep["mac"]) if rep.get("mac") else ""}'
            f'{" · без тестов, как эталон №%02d" % rep["reference"] if rep.get("reference") else ""}'
            f'{" · перепроверка" if rep.get("recheck") else ""}</div>']
@@ -188,7 +194,7 @@ def _table(reps, show_batch=False):
         probs = "; ".join(r.get("problems", [])) or "—"
         rows.append(f'<tr class="r-{r.get("verdict_code", "")}"><td><b>{r.get("number", 0):02d}</b></td>' +
                     (f"<td>{e(r.get('batch_name'))}</td>" if show_batch else "") +
-                    f'<td><a href="отчёты/{e(base_name(r))}.html">{e(r.get("serial"))}</a></td>'
+                    f'<td><a href="отчёты/{e(base_name(r))}.html">{e(serial_text(r))}</a></td>'
                     f'<td class="st">{e(r.get("mac") or _mac(r))}</td>'
                     f'<td class="st">{ICON.get(r.get("verdict_code"), "…")} {e(r.get("verdict") or "не завершена")}</td>'
                     f'<td>{e(probs)}</td><td class="st">{e(r.get("started", "")[:16])}</td></tr>')

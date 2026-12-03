@@ -141,6 +141,8 @@ class App:
 
     def _on_key(self, ev):
         k = (ev.keysym or "").lower()
+        if isinstance(ev.widget, tk.Entry) and not (k in ("return", "kp_enter", "escape") or re.fullmatch(r"f\d+", k)):
+            return  # в поле ввода буквы — это текст, а не горячие клавиши
         alias = {"kp_enter": "return", "space": "space", "escape": "escape", "kp_1": "1", "kp_2": "2",
                  "kp_3": "3", "kp_4": "4", "kp_5": "5", "kp_6": "6", "kp_7": "7", "kp_8": "8", "kp_9": "9", "cyrillic_ery": "s", "cyrillic_ze": "p",
                  "cyrillic_ka": "r", "cyrillic_shcha": "o", "cyrillic_ve": "d", "cyrillic_es": "c", "cyrillic_ef": "a"}
@@ -374,6 +376,8 @@ class App:
             "screen": {"window": f"{self.W}x{self.H}", "tk_scaling": float(self.root.tk.call("tk", "scaling")),
                        "xrandr": read("/run/priemka-xrandr.txt")[:4000]},
         }
+        if prev and prev.get("serial_entered"):  # перепроверка: серийник, введённый оператором, сохраняем
+            self.rep.update({k: prev[k] for k in ("serial", "serial_entered", "serial_kind", "serial_auto") if k in prev})
         self.rep["compare"] = specmod.compare_position(self.batch, self.inv)
         # эталон позиции: первый ПК, прошедший полную проверку. Такие же следующие — без тестов
         self.reference = None
@@ -947,21 +951,116 @@ class App:
                  if ok_saved else
                  "ОТЧЁТ НЕ СОХРАНЁН: " + (self.batch_warning or "флешка недоступна") +
                  " — выньте и снова вставьте флешку (лучше в другой порт), подождите 5 секунд и нажмите S.")
-        # кнопки и подпись — первыми и внизу, таблица над ними прокручивается
-        btns = [("Выключить  [P]", ["p", "return"], "#222", self.poweroff),
-                ("Комментарий  [C]", ["c"], "#444", self.comment),
-                ("Перезагрузить  [R]", ["r"], "#444", self.reboot)]
-        if not ok_saved:
-            btns.insert(0, ("Сохранить ещё раз  [S]", ["s"], "#b00", self.save_again))
-        if self.rep.get("visual_from"):
-            btns.append((f"Осмотреть самому  [O]", ["o"], "#444", self.reinspect))
-        self.buttons(fr, btns)
-        self.label(fr, saved + "   Выключите ПК кнопкой ниже, вставьте флешку в следующий компьютер.",
+        # подпись, кнопки и серийный № — первыми и внизу, таблица над ними прокручивается
+        self.label(fr, saved + "   После ввода серийного номера ПК выключится — вставьте флешку в следующий компьютер.",
                    "tiny", "#fff", bgc=col, wrap=int(self.W * 0.9)).pack(side="bottom", anchor="w", pady=(8, 0))
+        btns = [("Комментарий  [F3]", ["f3", "c"], "#444", lambda: self._keep_serial(self.comment)),
+                ("Перезагрузка  [F5]", ["f5", "r"], "#444", lambda: self._keep_serial(self.reboot))]
+        if not ok_saved:
+            btns.insert(0, ("Сохранить ещё раз  [F4]", ["f4", "s"], "#b00", lambda: self._keep_serial(self.save_again)))
+        if self.rep.get("visual_from"):
+            btns.append(("Осмотреть  [F6]", ["f6", "o"], "#444", lambda: self._keep_serial(self.reinspect)))
+        self.buttons(fr, btns)
+        self.serial_box(fr)
         card = tk.Frame(fr, bg=C["bg"], padx=int(16 * self.s), pady=int(10 * self.s))
         card.pack(fill="both", expand=True, pady=(int(12 * self.s), 0))
         tbl = self.scroll_area(card)
         self.verdict_table(tbl)
+
+    # ------------------------------------------------------------ серийный номер ПК (вводит оператор)
+    def _ser_state(self):
+        if getattr(self, "_ser", {}).get("uid") != self.rep.get("uid"):
+            self._ser = {"uid": self.rep.get("uid"), "kind": self.rep.get("serial_kind") or "pc",
+                         "text": self.rep.get("serial_entered", ""), "prefill": ""}
+        return self._ser
+
+    def serial_box(self, parent):
+        """Обязательное поле: серийный № ПК с коробки/паспорта. Нет его — [F2] S/N материнской платы."""
+        st = self._ser_state()
+        white = "#fff"
+        box = tk.Frame(parent, bg=white, padx=int(18 * self.s), pady=int(12 * self.s),
+                       highlightthickness=max(2, int(4 * self.s)), highlightbackground="#222")
+        box.pack(side="bottom", fill="x", pady=(int(12 * self.s), 0))
+        title = self.label(box, "", "text", C["fg"], white)
+        title.pack(anchor="w")
+        row = tk.Frame(box, bg=white)
+        row.pack(fill="x", pady=(int(8 * self.s), 0))
+        var = tk.StringVar(master=row, value=st["text"])
+        ent = tk.Entry(row, textvariable=var, font=self.F["title"], bd=2, relief="solid", width=18)
+        ent.pack(side="left", fill="y")
+        go = self.label(row, "Сохранить и выключить  [Enter]", "btn", white, "#222", padx=int(26 * self.s),
+                        pady=int(10 * self.s), cursor="hand2")
+        go.pack(side="left", padx=(int(20 * self.s), 0))
+        go.bind("<Button-1>", lambda _e: self.serial_poweroff())
+        self.keys["return"] = self.serial_poweroff
+        row2 = tk.Frame(box, bg=white)
+        row2.pack(fill="x", pady=(int(10 * self.s), 0))
+        sw = self.label(row2, "", "small", white, "#666", padx=int(16 * self.s), pady=int(6 * self.s), cursor="hand2")
+        sw.pack(side="left")
+        err = self.label(row2, "", "small", C["fail"], white, wrap=int(self.W * 0.55))
+        err.pack(side="left", padx=(int(16 * self.s), 0))
+        self._ser_entry, self._ser_err = ent, err
+
+        def paint():
+            board = st["kind"] == "board"
+            title.configure(text="Серийный № МАТЕРИНСКОЙ ПЛАТЫ (наклейка на плате, проверьте)" if board else
+                            "Серийный № ПК — с коробки или паспорта (обязательно)")
+            sw.configure(text="Есть серийник ПК  [F2]" if board else "Нет серийника — S/N платы  [F2]")
+
+        def sync(*_a):
+            st["text"] = var.get()
+            err.configure(text="")
+        var.trace_add("write", sync)
+
+        def toggle():
+            if st["kind"] == "pc":
+                st["kind"] = "board"
+                if not var.get().strip():
+                    st["prefill"] = hw.board_serial()
+                    var.set(st["prefill"])
+                    if not st["prefill"]:
+                        err.configure(text="Плата свой номер не сообщает — впишите с наклейки на плате.")
+            else:
+                st["kind"] = "pc"
+                if st["prefill"] and var.get().strip() == st["prefill"]:
+                    var.set("")
+            paint()
+            ent.focus_set()
+            ent.icursor("end")
+        sw.bind("<Button-1>", lambda _e: toggle())
+        self.keys["f2"] = toggle
+        paint()
+        self.root.after(50, lambda: (ent.focus_force(), ent.icursor("end")))
+
+    def _apply_serial(self, required):
+        """Записать введённый серийник в отчёт. required — без него дальше нельзя (выключение)."""
+        st = self._ser_state()
+        raw = " ".join(st["text"].split())
+        clean = re.sub(r"[^\w-]", "", raw.replace(" ", "-"))[:40]
+        if len(clean) < 3:
+            if required:
+                self._ser_err.configure(text="Введите серийный номер — без него ПК не выключится. "
+                                             "Нет на коробке и в паспорте — кнопка «S/N платы» [F2].")
+                self._ser_entry.focus_set()
+            return False
+        self.rep.setdefault("serial_auto", self.rep.get("serial"))
+        self.rep.update(serial=clean, serial_entered=raw, serial_kind=st["kind"])
+        return True
+
+    def _keep_serial(self, fn):
+        if self._apply_serial(False):
+            self.save()
+        fn()
+
+    def serial_poweroff(self):
+        if not self._apply_serial(True):
+            return
+        self.save()
+        if not self.flash or (self.batch_warning or "").startswith(("Не удалось", "Флешка недоступна")):
+            self.finish()  # не записалось — показать итог с кнопкой «Сохранить ещё раз», не выключать
+            return
+        self._save_log()
+        self.poweroff()
 
     def verdict_table(self, tbl):
         """Итог: таблица сверки (компонент · параметр · заявлено · по факту · ✔/✘), под ней — проверки."""

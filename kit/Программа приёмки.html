@@ -554,6 +554,11 @@ function verdictCell(r) {
   return `<span class="v-${c}">${ICON[c] || "…"} ${esc(v)}</span>` +
     (r.agreement?.length ? `<div class="small" style="color:var(--warn);font-weight:600">⚠️ нужно допсоглашение</div>` : "");
 }
+// серийный № ПК: введённый оператором на итоговом экране (с коробки/паспорта или S/N платы)
+function serialOf(r) {
+  const s = r.serial_entered || r.serial || "";
+  return s + (r.serial_kind === "board" ? " (S/N платы)" : r.serial_entered ? "" : " (авто)");
+}
 // MAC встроенной сетевой карты — рядом с серийным номером
 function macOf(r) {
   if (r.mac) return r.mac;
@@ -596,7 +601,7 @@ function table(list, showBatch) {
   if (!list.length) return `<p class="mut">Отчётов пока нет.</p>`;
   return `<table><tr><th>№</th>${showBatch ? "<th>Позиция</th>" : ""}<th>Серийный №</th><th>MAC</th><th>Вердикт</th><th>Замечания</th><th>Дата</th></tr>` +
     list.map(r => `<tr><td><b>${String(r.number).padStart(2, "0")}</b></td>${showBatch ? `<td>${esc(r.batch_name)}</td>` : ""}
-      <td><a data-f="${esc(r._name.replace(/\.json$/, ".html"))}">${esc(r.serial)}</a></td><td style="white-space:nowrap">${esc(macOf(r))}</td><td>${verdictCell(r)}</td>
+      <td><a data-f="${esc(r._name.replace(/\.json$/, ".html"))}">${esc(serialOf(r))}</a></td><td style="white-space:nowrap">${esc(macOf(r))}</td><td>${verdictCell(r)}</td>
       <td class="small">${esc((r.problems || []).join("; ") || "—")}</td><td class="small">${esc((r.started || "").slice(0, 16))}</td></tr>`).join("") + "</table>";
 }
 async function openReport(name) {
@@ -871,7 +876,7 @@ function actRows() {
     return {
       "№": String(r.number).padStart(2, "0"),
       "Позиция": r.batch_name || "",
-      "Серийный № ПК": r.serial,
+      "Серийный № ПК": serialOf(r),
       "MAC": macOf(r),
       "Плата": `${vendor(b.vendor)} ${b.model || ""}`.trim(),
       "Процессор": tidy(i.cpu?.model),
