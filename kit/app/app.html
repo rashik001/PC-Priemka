@@ -1353,19 +1353,55 @@ function specText(s, b) {
   return p.join(" · ");
 }
 // данные акта для Excel: строки, итоги, позиции, ответственные (столбец «Дубли» — только если есть повторы)
+// Excel — как итоговый акт: модели памяти/SSD/видеокарты в своих ячейках, без пустых столбцов,
+// «Допсоглашение» и «Замечания» — только если они у кого-то есть; позиции контракта коротко под таблицей
+const POS_KEYS = [["cpu_cores", "ядер"], ["cpu_threads", "потоков"], ["cpu_base_ghz", "частота"], ["cpu_boost_ghz", "турбо"], ["cpu_l3_mb", "L3"],
+  ["ram_total_gb", "ОЗУ"], ["ram_module_gb", "модуль"], ["ram_type", ""], ["m2_total_gb", "SSD M.2"], ["ssd_total_gb", "SSD"],
+  ["hdd_total_gb", "HDD"], ["ssd_read_mbps", "чтение SSD"], ["gpu_vram_gb", "видеопамять"], ["gpu_mem_type", ""],
+  ["gpu_dp_count", "DP"], ["gpu_hdmi_count", "HDMI"]];
+function posShort(b) {
+  if (!b.reqs) return specText(b.spec, b);
+  const main = POS_KEYS.flatMap(([k, t]) => b.reqs.filter(q => q.key === k).map(q => `${t} ${shortUnits(q.raw)}`.trim()));
+  const psu = b.reqs.find(q => /блока питания/i.test(q.name));
+  return main.concat(psu ? [`БП ${shortUnits(psu.raw)}`] : []).join(", ");
+}
+function ramText(r) {
+  return [ramModels(r), [r.type, r.speed || ""].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || (r.total_gb ? r.total_gb + " ГБ" : "");
+}
+function diskLine(d, dd, src) {
+  const sz = d.size_gb >= 2000 ? `${+(d.size_gb / 1000).toFixed(1)} ТБ` : `${d.size_gb} ГБ`;
+  const m = dd[d.dev] || Object.values(dd).find(x => x && x.model === d.model) || {};
+  return [tidy(d.model), `${d.kind} ${sz}`, diskLink(d), m.read_mbps && d.kind !== "HDD" ? `чтение ${m.read_mbps} МБ/с${src}` : "",
+          m.write_mbps && d.kind !== "HDD" ? `запись ${m.write_mbps} МБ/с` : ""].filter(Boolean).join(" · ");
+}
 function actPayload() {
-  const rows = actRows().map(r => { const o = {...r}; delete o._r; return o; });
-  let cols = Object.keys(rows[0] || {});
-  if (!rows.some(r => r["Дубли"])) cols = cols.filter(c => c !== "Дубли");
-  const all = actRows().map(r => r._r).filter(r => !r._dup), n = k => all.filter(r => r.verdict_code === k).length;
-  const owners = st.acc?.owners?.length ? st.acc.owners.map(o => ({fio: o.fio, post: o.post, dept: o.dept, req: o.req, pos: o.pos, count: o.count,
+  const src = actRows(), multi = st.flashes.length > 1, owners0 = !!st.acc?.owners?.length;
+  const rows = src.map(x => {
+    const r = x._r, i = inv(r), [dd, from] = diskData(r);
+    return {"№": x["№"], "ID": x["ID"], ...(multi ? {"Флешка": x["Флешка"]} : {}), "Позиция": x["Позиция"], "Серийный № ПК": x["Серийный № ПК"],
+      ...(owners0 ? {"Ответственный": x["Ответственный"], "Отдел": x["Отдел"], "Заявка": x["Заявка"]} : {}),
+      "MAC": x["MAC"], "Плата": x["Плата"], "Процессор": x["Процессор"], "Память": i.ram ? ramText(i.ram) : "",
+      "Видеокарта": x["Видеокарта"], "Накопители": (i.disks || []).map(d => diskLine(d, dd, from)).join("\n"),
+      "S/N накопителя": x["S/N накопителя"], "Вердикт": x["Вердикт"], "Допсоглашение": x["Допсоглашение"], "Замечания": x["Замечания"],
+      "Дата проверки": x["Дата проверки"], "Инв. номер": x["Инв. номер"], "Дубли": x["Дубли"]};
+  });
+  const cols = Object.keys(rows[0] || {}).filter(c => !["Допсоглашение", "Замечания", "Дубли"].includes(c) || rows.some(r => r[c]));
+  const all = src.map(r => r._r).filter(r => !r._dup), n = k => all.filter(r => r.verdict_code === k).length;
+  const agr = all.filter(r => (r.agreement || []).length).length;
+  const owners = owners0 ? st.acc.owners.map(o => ({fio: o.fio, post: o.post, dept: o.dept, req: o.req, pos: o.pos, count: o.count,
     pcs: (o._got || []).map(r => ({"ID": r.pc_id || "", "№": pad(r.number), "Серийный № ПК": serialOf(r), "MAC": macOf(r),
       "Вердикт": String(r.verdict || "").replace(" · НУЖНО ДОПСОГЛАШЕНИЕ", "")}))})) : null;
-  return {title: "АКТ приёмки компьютерной техники", acc: accTitle(), cols, rows: rows.map(r => Object.fromEntries(cols.map(c => [c, r[c] ?? ""]))),
-    summary: `Позиций: ${batches().length} · проверено ПК: ${all.length}${totalCount() ? " из " + totalCount() : ""} · годен: ${n("ok")} · ` +
-             `с замечаниями: ${n("warn")} · не годен: ${n("fail")}`,
-    positions_title: batches().some(b => b.source_kind === "contract") ? "Позиции контракта" : "Позиции (требования ТЗ)",
-    positions: batches().map(b => `${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${specText(b.spec, b)}`), owners};
+  const days = [...new Set(all.map(r => (r.started || "").slice(0, 10)).filter(Boolean))].sort().map(d => d.split("-").reverse().join("."));
+  const contract = batches().some(b => b.source_kind === "contract");
+  const total = totalCount();
+  return {title: "АКТ приёмки компьютерной техники", acc: accTitle() + (days.length ? ` · дата приёмки ${days.join(", ")}` : ""),
+    cols, rows: rows.map(r => Object.fromEntries(cols.map(c => [c, r[c] ?? ""]))),
+    summary: (n("fail") || n("warn") || all.some(r => r.verdict_code === "progress")
+      ? `Проверено ПК: ${all.length}${total ? " из " + total : ""} · годен: ${n("ok")} · годен с замечаниями: ${n("warn")} · не годен: ${n("fail")}`
+      : `Принято ПК: ${all.length}${total && total !== all.length ? " из " + total : ""} · все годны: характеристики соответствуют ${contract ? "контракту" : "ТЗ"}`) +
+      (agr ? ` · нужно допсоглашение: ${agr} ПК (характеристики лучше заявленных)` : ", дополнительные соглашения не требуются."),
+    positions_title: contract ? "Позиции контракта (спецификация)" : "Позиции (требования ТЗ)",
+    positions: batches().map(b => `${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${posShort(b)}`), owners};
 }
 function actWorkbook() {
   const P = actPayload(), rows = P.rows;
