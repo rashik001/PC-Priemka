@@ -72,6 +72,24 @@ def monitor_geometry(root):
     return sw, sh, 0, 0
 
 
+RUN_MARK = "/run/priemka.running"  # есть при старте — прошлый запуск программы оборвался (вылет)
+TEST_NAMES = {"cpu": "процессор", "ram": "память", "disk": "накопители", "gpu": "видеокарта"}
+TEST_TITLES = {"cpu": "Процессор", "ram": "Оперативная память", "disk": "Накопители", "gpu": "Видеокарта"}
+
+
+def _protect_ui():
+    """Программа и X-сервер — последние кандидаты на убийство при нехватке памяти (тесты — первые, см. tests._spawn)."""
+    if DEMO:
+        return
+    pids = ["self"] + run("pidof Xorg xinit X", 5)[1].split()
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/oom_score_adj", "w") as f:
+                f.write("-900")
+        except Exception:
+            pass
+
+
 def _uptime():
     try:
         with open("/proc/uptime") as f:
@@ -120,6 +138,9 @@ class App:
         self.batch = {}
         self.acc = None
         self.batches = []
+        self.crashed_test = None
+        self.partial = None
+        _protect_ui()
 
     # ------------------------------------------------------------ каркас
     def _pump(self):
@@ -308,6 +329,18 @@ class App:
             acc = None
         self.acc = acc
         self.batches = acc["batches"] if acc else []
+        if getattr(App, "CRASHED", False) and self.flash:  # прошлый запуск оборвался — журнал на флешку
+            App.CRASHED = False
+            try:
+                d = os.path.join(self.flash, "журналы")
+                os.makedirs(d, exist_ok=True)
+                with open("/run/priemka.log", encoding="utf-8", errors="replace") as f:
+                    log = f.read()[-300000:]
+                with open(os.path.join(d, f"сбой_{storage.now()[:19].replace(':', '-').replace('T', '_')}.log"), "w",
+                          encoding="utf-8") as f:
+                    f.write(log)
+            except Exception:
+                traceback.print_exc()
         self.batch = NOSPEC
         self.ids = hw.identity(inv)
         prev = storage.find_previous(self.flash, self.ids) if self.flash else None
@@ -324,6 +357,11 @@ class App:
         self.label(fr, f"№{prev['number']:02d}", "huge", C["info"]).pack(anchor="w")
         self.label(fr, f"Позиция: {prev.get('batch_name', '')}\nДата:{prev.get('started', '')[:16]}\n"
                        f"Результат: {prev.get('verdict') or 'проверка не была завершена'}", "text").pack(anchor="w")
+        rt = self._crashed_on(prev)
+        if rt:
+            self.label(fr, f"⚠ Проверка оборвалась на тесте «{TEST_NAMES.get(rt, rt)}»: ПК завис, перезагрузился или "
+                           "программа вылетела. При перепроверке этот тест повторяться не будет — он попадёт в замечания.",
+                       "small", C["warn"]).pack(anchor="w", pady=(10, 0))
         for p in prev.get("problems", [])[:5]:
             self.label(fr, "• " + p, "small", C["fail"]).pack(anchor="w")
         if not pb:
@@ -342,6 +380,16 @@ class App:
         items.append(("Выключить  [P]", ["p"], C["skip"], self.poweroff))
         self.buttons(fr, items)
 
+    @staticmethod
+    def _crashed_on(prev):
+        if not prev or prev.get("_same") or prev.get("verdict_code") not in ("progress", None, ""):
+            return None
+        return (prev.get("data") or {}).get("running_test")
+
+    def _vis(self):
+        """Требования, которые проверяет оператор глазами (разъёмы, кнопки, блок питания…)."""
+        return [q for q in self.batch.get("reqs") or [] if specmod.by_eye(q, self.inv)]
+
     def pick_batch(self, keep=None):
         """Позицию выбирает оператор. Компьютер сверен со всеми позициями — самая подходящая выделена.
         Подбор — по характеристикам из ТЗ (ядра, кеш, память…), а не по названию процессора."""
@@ -352,7 +400,8 @@ class App:
         for bt in self.batches:
             rows = specmod.compare_position(bt, self.inv)
             res.append((bt, rows, specmod.score(rows)))
-        best = min(res, key=lambda x: (x[2][0], x[2][1], -x[2][2]))[0]
+        # меньше несовпадений, потом ближе значения (SSD 980 ГБ ближе к позиции «1000 ГБ», чем к «512 ГБ»)
+        best = min(res, key=lambda x: specmod.closeness(x[1]))[0]
         fr = self.clear()
         back = None
         if keep and keep.get("_same"):
@@ -380,9 +429,11 @@ class App:
                    (f" · не совпало {bad}" if bad else "") + \
                    (f" · больше заявленного {extra} (нужно допсоглашение)" if extra else "")
             self.label(card, info, "small", fg if not bad or is_best else C["fail"], bgc).pack(anchor="w")
-            why = [f"{r['param']}: нужно {r['expected']}, здесь {r['actual']}" for r in rows if r["status"] == "fail"][:3]
-            for w in why:
-                self.label(card, "✘ " + w, "tiny", mut, bgc).pack(anchor="w")
+            why = [("✘ ", r) for r in rows if r["status"] == "fail"][:3] + \
+                [("▲ ", r) for r in sorted((r for r in rows if r["status"] == "extra"), key=lambda r: -r.get("dist", 0))][:2]
+            for mark, r in why:
+                self.label(card, f"{mark}{r['param']}: заявлено {r['expected']}, здесь {r['actual']}", "tiny", mut,
+                           bgc).pack(anchor="w")
             pick = lambda _e=None, bb=bt: self._use_batch(bb, keep)
             for w in [card] + card.winfo_children():
                 w.bind("<Button-1>", pick)
@@ -418,11 +469,15 @@ class App:
             self.rep.update({k: prev[k] for k in ("serial", "serial_entered", "serial_kind", "serial_auto") if k in prev})
         if prev and prev.get("owner"):  # закреплённый ответственный (ставит программа приёмки) — при перепроверке сохраняем
             self.rep["owner"] = prev["owner"]
+        if not (prev or {}).get("_same"):
+            self.crashed_test = self._crashed_on(prev)
+            if self.crashed_test:
+                self.rep.setdefault("data", {})["crashed_test"] = self.crashed_test
         self.rep["compare"] = specmod.compare_position(self.batch, self.inv)
         # эталон позиции: первый ПК, прошедший полную проверку. Такие же следующие — без тестов
         self.reference = None
         if self.flash and self.batch is not NOSPEC:
-            self.reference = storage.find_reference(self.flash, self.batch["batch_id"], self.rep["uid"])
+            self.reference = storage.find_reference(self.flash, self.batch["batch_id"], self.rep["uid"], self.acc)
         self.plan = []
         self.save()  # номер занят сразу — даже если выключат посреди проверки
         self.show_compare()
@@ -464,7 +519,8 @@ class App:
         sub = (f"Совпало {checked - bad - extra} из {checked}" + (f" · не совпало: {bad}" if bad else "") +
                (f" · больше заявленного: {extra} (допсоглашение)" if extra else "")) \
             if checked else "ТЗ не задано — показаны только характеристики"
-        self.header(fr, "Сверка с ТЗ: " + self.batch.get("name", "")[:50], sub,
+        self.header(fr, ("Сверка с контрактом: " if self.batch.get("source_kind") == "contract" else "Сверка с ТЗ: ") +
+                    self.batch.get("name", "")[:50], sub,
                     self.back_to_batch if len(self.batches) > 1 else None)
         if self.batch_warning:
             self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
@@ -474,14 +530,20 @@ class App:
                  ("Без тестов  [F]", ["f"], C["skip"], self.to_end)]
         if ref:
             diff = specmod.components_diff(ref.get("inventory") or {}, self.inv)
+            name = f"эталона №{ref['number']:02d}" + (f" с флешки {ref.get('station') or 'другой'}" if ref.get("_other_flash") else "")
+            need = [k for k in ("cpu", "ram", "disk", "gpu") if k in {specmod.DIFF_TEST.get(d[0]) for d in diff}]
             if not diff:
-                self.label(fr, f"✔ Комплектующие такие же, как у эталона №{ref['number']:02d} (прошёл полную проверку "
+                self.label(fr, f"✔ Комплектующие такие же, как у {name} (прошёл полную проверку "
                                f"{ref.get('started', '')[:10]}) — тесты не нужны.", "small", C["ok"]).pack(anchor="w", pady=(6, 0))
                 items = [("Дальше без тестов  [Enter]", ["return", "space"], C["info"], self.use_reference),
                          ("Всё равно провести тесты  [T]", ["t"], C["skip"], self.start_tests)]
-            else:
-                self.label(fr, f"⚠ Отличается от эталона №{ref['number']:02d} — нужна полная проверка: " +
-                           "; ".join(f"{k}: {a} → {b}" for k, a, b in diff), "small", C["warn"]).pack(anchor="w", pady=(6, 0))
+            elif need:
+                what = ", ".join(TEST_NAMES[k] for k in need)
+                self.label(fr, f"⚠ Отличается от {name}: " + "; ".join(f"{k}: {a} → {b}" for k, a, b in diff) +
+                           f". Остальное как у эталона — тесты только: {what}.", "small", C["warn"]).pack(anchor="w", pady=(6, 0))
+                items = [(f"Дальше — тест: {what}  [Enter]", ["return", "space"], C["info"], lambda: self.start_tests(need)),
+                         ("Все тесты  [T]", ["t"], C["skip"], self.start_tests),
+                         ("Без тестов  [F]", ["f"], C["skip"], self.to_end)]
         elif self.batch is not NOSPEC:
             self.label(fr, "Первый ПК позиции — полная проверка. Он станет эталоном: следующие ПК с такими же "
                            "комплектующими пройдут без тестов.", "small", C["mut"]).pack(anchor="w", pady=(6, 0))
@@ -499,19 +561,19 @@ class App:
         j = 1
         for name, its in sections:
             sts = {r["status"] for r in its}
-            st = next((s for s in ("fail", "extra", "ok") if s in sts), "")
+            st = next((s for s in ("fail", "warn", "extra", "ok") if s in sts), "")
             self.label(grid, ICON.get(st, ""), font, C.get(st)).grid(row=j, column=0, sticky="nw", padx=4,
                                                                      pady=(pad * 3, 0))
             self.label(grid, name, "text").grid(row=j, column=1, columnspan=4, sticky="w", pady=(pad * 3, 0))
             j += 1
             for r in its:
-                s = r["status"] if r["status"] in ("ok", "fail", "extra", "pending") else ""
+                s = r["status"] if r["status"] in ("ok", "fail", "extra", "pending", "warn") else ""
                 col = C.get(s, C["fg"])
                 self.label(grid, ICON.get(s, ""), font, col).grid(row=j, column=1, sticky="nw", padx=(30, 4))
                 self.label(grid, r["param"], font, C["mut"], wrap=int(self.W * 0.3)).grid(row=j, column=2, sticky="nw", padx=6)
                 self.label(grid, r["expected"], font, wrap=int(self.W * 0.16)).grid(row=j, column=3, sticky="nw", padx=6)
                 act = r["actual"] + (f"  — {r['note']}" if r.get("note") else "")
-                self.label(grid, act, font, col if s in ("fail", "extra", "pending") else C["fg"],
+                self.label(grid, act, font, col if s in ("fail", "extra", "pending", "warn") else C["fg"],
                            wrap=int(self.W * 0.3)).grid(row=j, column=4, sticky="nw", padx=6)
                 j += 1
         for i, wdt in enumerate([3, 4, 12, 14, 30]):
@@ -530,24 +592,28 @@ class App:
             return self.repeat_manual(last["key"])
         self.show_compare()
 
-    def use_reference(self):
-        """Такой же ПК, как эталон позиции: тесты не проводим, результаты замеров — по эталону."""
+    def _ref_test(self, only=None):
         ref = self.reference
         self.rep["reference"] = ref["number"]
         self.rep["reference_uid"] = ref.get("uid")
-        self.rep["tests"] = [{"key": "ref", "title": "Тесты работоспособности", "status": "ok",
-                              "summary": f"не проводились: комплектующие как у эталона №{ref['number']:02d}, "
-                                         f"он прошёл полную проверку", "details": [], "data": {}}]
+        what = "остальные тесты" if only else "Тесты"
+        return {"key": "ref", "title": "Тесты работоспособности", "status": "ok",
+                "summary": f"{what} не проводились: комплектующие как у эталона №{ref['number']:02d}, "
+                           f"он прошёл полную проверку", "details": [], "data": {}}
+
+    def use_reference(self):
+        """Такой же ПК, как эталон позиции: тесты не проводим, результаты замеров — по эталону."""
+        self.rep["tests"] = [self._ref_test()]
         self.rep["manual"] = []
         self.save()
         self.to_end()
 
     def to_end(self):
         """Перед итогом — осмотр того, что видно только глазами (разъёмы, кнопки, блок питания)."""
-        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        vis = self._vis()
         if vis and not self.rep.get("visual_done"):
-            # осмотр — один раз на позицию: следующие ПК берут результат первого осмотренного
-            src = storage.find_inspected(self.flash, self.batch["batch_id"], self.rep["uid"]) if self.flash else None
+            # осмотр — один раз на позицию: следующие ПК берут результат первого осмотренного (с любой флешки)
+            src = storage.find_inspected(self.flash, self.batch["batch_id"], self.rep["uid"], self.acc) if self.flash else None
             if not src:
                 return self.visual_check(vis)
             ids = {q["id"] for q in vis}
@@ -565,7 +631,7 @@ class App:
                               visual_from=self.rep.get("visual_from"))
         self.rep["visual"], self.rep["visual_done"] = {}, False
         self.rep.pop("visual_from", None)
-        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        vis = self._vis()
         self.visual_check(vis, back=self._reinspect_cancel)
 
     def _reinspect_cancel(self):
@@ -573,7 +639,7 @@ class App:
         self.finish()
 
     def to_end_own(self):
-        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        vis = self._vis()
         self.visual_check(vis)
 
     def visual_check(self, vis, back=None):
@@ -605,7 +671,7 @@ class App:
         for i, q in enumerate(vis, 1):
             conds = q.get("conds") or []
             ops = {cd[0] for cd in conds}
-            if ops & {">=", ">"}:
+            if ops & {">=", ">", "="}:
                 opts = [("Как заявлено", "ok"), ("Больше", "extra"), ("Меньше / нет", "fail")]
             elif ops & {"yes", "no"}:
                 opts = [("Есть" if "yes" in ops else "Нет", "ok"), ("Нет" if "yes" in ops else "Есть", "fail")]
@@ -631,10 +697,15 @@ class App:
         grid.columnconfigure(0, weight=1)
 
     # ------------------------------------------------------------ 3. автотесты
-    def start_tests(self):
+    def start_tests(self, only=None):
+        """Тесты. only — только эти (ПК отличается от эталона, например, моделью SSD), остальное — по эталону."""
         cfg = {"cpu_s": 60, "ram_s": 120, "disk_s": 15, "gpu_s": 60, "display": True, "3d": True, "sound": False}
         cfg.update(self.batch.get("tests") or {})
         self.cfg = cfg
+        self.partial = list(only) if only and self.reference else None
+        if not self.partial:
+            self.rep.pop("reference", None)
+            self.rep.pop("reference_uid", None)
         plan = []
         if cfg.get("cpu_s"):
             plan.append(("cpu", "Процессор", lambda p, s: tests.test_cpu(cfg, p, s)))
@@ -642,13 +713,34 @@ class App:
             plan.append(("ram", "Оперативная память", lambda p, s: tests.test_ram(cfg, p, s)))
         if cfg.get("disk_s"):
             plan.append(("disk", "Накопители", lambda p, s: tests.test_disks(cfg, p, s, self.inv)))
-        if cfg.get("gpu_s") and self.inv["gpus"]:
+        # тест видеопамяти — только у дискретной карты: у встроенной своей памяти нет (это ОЗУ, её проверяет
+        # тест памяти), а memtest_vulkan на встроенной графике забирает ОЗУ и вешал ПК (позиция 1, 03.12)
+        if cfg.get("gpu_s") and any(not g["integrated"] for g in self.inv["gpus"]):
             plan.append(("gpu", "Видеокарта", lambda p, s: tests.test_gpu(cfg, p, s, self.inv)))
-        self.plan = plan
+        if self.partial:
+            plan = [x for x in plan if x[0] in self.partial]
         self.rep["tests"] = []
+        if self.crashed_test and any(k == self.crashed_test for k, _t, _f in plan):
+            # в прошлый раз на этом тесте ПК завис/перезагрузился — второй раз не вешаем, а пишем в замечания
+            k = self.crashed_test
+            plan = [x for x in plan if x[0] != k]
+            self._crashed_res = {"key": k, "title": TEST_TITLES.get(k, k),
+                                 "status": "warn", "summary": "не проводился: в прошлый раз на этом тесте ПК завис "
+                                                              "или перезагрузился", "details": [], "data": {}}
+        else:
+            self._crashed_res = None
+        self.plan = plan
         self.skipping_all = False
         self.tests_back = False
         self.run_test(0)
+
+    def _tests_done(self):
+        """Все автотесты пройдены: дописать «оборвался в прошлый раз» и «остальное — по эталону»."""
+        if getattr(self, "_crashed_res", None):
+            self.rep["tests"].append(self._crashed_res)
+            self._crashed_res = None
+        if self.partial and self.reference and not any(t["key"] == "ref" for t in self.rep["tests"]):
+            self.rep["tests"].append(self._ref_test(self.partial))
 
     MANUAL = (("display", "Монитор и видеовыход"), ("3d", "3D-графика"), ("sound", "Звук"))
 
@@ -660,6 +752,7 @@ class App:
         for k, t, _f in getattr(self, "plan", []):
             if k not in done:
                 self.rep["tests"].append(sk(k, t))
+        self._tests_done()
         self.rep.setdefault("manual", [])
         cfg = getattr(self, "cfg", {})
         for k, t in self.MANUAL:
@@ -670,6 +763,7 @@ class App:
 
     def run_test(self, i):
         if i >= len(self.plan):
+            self._tests_done()
             self.save()
             return self.manual_start()
         key, title, fn = self.plan[i]
@@ -723,6 +817,7 @@ class App:
             self.later(upd)
 
         def done(res):
+            self.rep.setdefault("data", {}).pop("running_test", None)
             if not res:
                 err, tb = getattr(self, "last_error", None) or ("неизвестная ошибка", [])
                 res = {"key": key, "title": title, "status": "fail",
@@ -737,6 +832,9 @@ class App:
             if self.skipping_all:
                 return self.skip_rest()
             self.run_test(i + 1)
+        # какой тест идёт — на флешку: если ПК зависнет, при перепроверке будет видно, на чём, и тест не повторится
+        self.rep.setdefault("data", {})["running_test"] = key
+        self.save()
         self.bg(lambda: fn(progress, stop), done)
 
     # ------------------------------------------------------------ 4. ручные проверки
@@ -966,17 +1064,23 @@ class App:
 
     # ------------------------------------------------------------ 5. итог
     def measured(self):
-        """Замеры для сверки с ТЗ (скорость SSD): из своего теста накопителей или — без тестов — у эталона."""
+        """Замеры для сверки с ТЗ (скорость SSD): из своего теста накопителей или — без него — у эталона.
+        Скорость SSD — лучшего SSD (на ПК с SSD + HDD — это SSD), в «по факту» видно, какого именно."""
         src, rep = "", self.rep
-        if self.rep.get("reference") and self.reference:
+        own = next((x for x in self.rep.get("tests", []) if x.get("key") == "disk" and x.get("data")), None)
+        if not own and self.rep.get("reference") and self.reference:
             rep, src = self.reference, f"по эталону №{self.reference['number']:02d}"
         t = next((x for x in rep.get("tests", []) if x.get("key") == "disk"), None)
         data = (t or {}).get("data") or {}
-        ssd = {d["dev"] for d in (rep.get("inventory") or self.inv).get("disks", []) if d.get("kind") in ("NVMe", "SSD")}
-        rd = [v.get("read_mbps") for k, v in data.items() if k in ssd and isinstance(v, dict) and v.get("read_mbps")]
+        disks = {d["dev"]: d for d in (rep.get("inventory") or self.inv).get("disks", [])}
+        ssd = {k for k, d in disks.items() if d.get("kind") in ("NVMe", "SSD")}
+        per = {k: v.get("read_mbps") for k, v in data.items() if isinstance(v, dict) and v.get("read_mbps")}
+        rd = sorted(((v.get("read_mbps"), k) for k, v in data.items() if k in ssd and isinstance(v, dict) and v.get("read_mbps")),
+                    reverse=True)
         wr = [v.get("write_mbps") for k, v in data.items() if k in ssd and isinstance(v, dict) and v.get("write_mbps")]
-        return {"ssd_read_mbps": max(rd) if rd else None, "ssd_write_mbps": max(wr) if wr else None,
-                "src": src if rd or wr else "", "final": True}
+        disk = f"{disks[rd[0][1]].get('model', '')}" if rd else ""
+        return {"ssd_read_mbps": rd[0][0] if rd else None, "ssd_write_mbps": max(wr) if wr else None,
+                "src": src if rd or wr else "", "disk": disk, "per_disk": per if rep is self.rep else {}, "final": True}
 
     def verdict(self):
         if self.rep.get("reqs"):  # пересверить с ТЗ: теперь есть замеры и осмотр
@@ -1065,7 +1169,7 @@ class App:
     def finish_back(self):
         """С итога назад: свой осмотр корпуса — к нему; иначе последняя ручная проверка; иначе сверка."""
         self.rep["finished"] = ""
-        vis = [q for q in self.batch.get("reqs") or [] if (q.get("key") or "") not in specmod.KEYS]
+        vis = self._vis()
         if vis and self.rep.get("visual_done") and not self.rep.get("visual_from"):
             return self.visual_check(vis)
         self.step_back()
@@ -1202,12 +1306,14 @@ class App:
                 self.label(tbl, text, "tiny", C["mut"], head_bg).grid(row=j, column=col, columnspan=span, **cell)
             j += 1
 
-        rows = [r for r in self.rep["compare"] if r["status"] in ("ok", "fail", "extra", "warn")]
+        rows = [r for r in self.rep["compare"] if r["status"] in ("ok", "fail", "extra", "warn", "info")]
         if rows:
             bad = sum(r["status"] in ("fail", "warn") for r in rows)
             ext = sum(r["status"] == "extra" for r in rows)
-            title(("Сверка с ТЗ" if self.rep.get("reqs") else "Сверка характеристик") +
-                  (f" — не совпало {bad} из {len(rows)}" if bad else " — всё соответствует") +
+            n_chk = sum(r["status"] != "info" for r in rows)
+            title(("Сверка с контрактом" if self.batch.get("source_kind") == "contract" else
+                   "Сверка с ТЗ" if self.rep.get("reqs") else "Сверка характеристик") +
+                  (f" — не совпало {bad} из {n_chk}" if bad else " — всё соответствует") +
                   (f" · больше заявленного {ext} — нужно допсоглашение" if ext else ""))
             header([("", 1), ("Компонент", 1), ("Параметр", 1), ("Заявлено", 1), ("По факту", 1)])
             prev = None
@@ -1215,7 +1321,7 @@ class App:
                 st = r["status"]
                 bg = BG.get(st, C["bg"])
                 fg = C["fail"] if st in ("fail", "warn") else C["extra"] if st == "extra" else C["fg"]
-                self.label(tbl, ICON[st], font, C[st], bg).grid(row=j, column=0, **cell)
+                self.label(tbl, ICON[st], font, C[st], bg).grid(row=j, column=0, **cell)  # справка (info) — без значка
                 self.label(tbl, r["section"] if r["section"] != prev else "", font, C["fg"], bg).grid(
                     row=j, column=1, **cell)
                 self.label(tbl, r["param"], font, C["mut"], bg, wrap=w_par).grid(row=j, column=2, **cell)
@@ -1293,6 +1399,10 @@ class App:
         self._power("reboot")
 
     def _power(self, what):
+        try:
+            os.remove(RUN_MARK)  # выключаем сами — это не вылет
+        except Exception:
+            pass
         fr = self.clear()
         self.label(fr, "Сохраняю и выключаю…", "big").pack(anchor="center", pady=200)
         self.root.update()
@@ -1304,6 +1414,12 @@ class App:
 
 
 def main():
+    App.CRASHED = not DEMO and os.path.exists(RUN_MARK)
+    if not DEMO:
+        try:
+            open(RUN_MARK, "w").close()
+        except Exception:
+            pass
     app = App()
     app.root.after(200, app.start)
     app.root.mainloop()

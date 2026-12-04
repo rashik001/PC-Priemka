@@ -326,6 +326,20 @@ class Api:
             f.write(base64.b64decode(b64))
         return p
 
+    def act_xlsx(self, payload, name):
+        """Акт в Excel с оформлением (kit/desktop/act_xlsx.py): спросить, куда сохранить, и записать."""
+        p = os.environ.get("PRIEMKA_SAVE_TO")  # для проверок: без окна выбора
+        if p:
+            p = os.path.join(p, name)
+        else:
+            r = self._window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name,
+                                               directory=os.path.join(os.path.expanduser("~"), "Documents"))
+            if not r:
+                return ""
+            p = r[0] if isinstance(r, (list, tuple)) else r
+        import act_xlsx
+        return act_xlsx.build(json.loads(payload), p)
+
     def open_path(self, path):
         os.startfile(path)
         return True

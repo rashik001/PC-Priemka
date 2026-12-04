@@ -156,9 +156,10 @@ def gpus():
         if vram.isdigit():
             g["vram_gb"] = round(int(vram) / 2**30)
         if vid == "1002":  # amdgpu пишет в журнал «RAM width 128bits GDDR6»
-            m = re.search(r"RAM width \d+bits (\w+)", kernel_log())
+            m = re.search(r"RAM width (\d+)bits (\w+)", kernel_log())
             if m and not g.get("integrated"):
-                g["mem_type"] = m.group(1).upper()
+                g["mem_type"] = m.group(2).upper()
+                g["bus_bits"] = int(m.group(1))
         # встроенная графика: на шине 0 и Intel/AMD без своей памяти
         # базовые адаптеры (ASPEED на серверных платах, QEMU и т.п.) тоже считаем «встроенными»
         g["integrated"] = (addr.split(":")[1] == "00" and vid in ("8086", "1002")) or \
@@ -186,7 +187,81 @@ def gpus():
                 g["driver_version"] = q["driver"]
                 g["vbios"] = q.get("vbios", "")
                 g["serial"] = q.get("serial", "")
+    bw = nvml_bus_widths()
+    for g in out:
+        g["outputs"] = drm_outputs(g["pci"])
+        if g["vendor_id"] == "10de" and bw.get(g["pci"][-7:].lower()):
+            g["bus_bits"] = bw[g["pci"][-7:].lower()]
+        if not g.get("bus_bits") and not g["integrated"]:
+            b = GPU_BUS.get(gpu_model_key(g["name"]))
+            if b:
+                g["bus_bits"], g["bus_src"] = b, "по модели карты"
     return out
+
+
+def drm_outputs(pci):
+    """Разъёмы карты из DRM: {"DP": 3, "HDMI": 1, "DVI": 0, …, "connected": ["HDMI"]}."""
+    res, conn = {}, []
+    for c in glob.glob("/sys/class/drm/card*-*"):
+        name = os.path.basename(c).split("-", 1)[1]
+        card = os.path.basename(c).split("-", 1)[0]
+        dev = os.path.realpath(f"/sys/class/drm/{card}/device")
+        if not dev.endswith(pci):
+            continue
+        t = re.sub(r"-\d+$", "", name)
+        t = {"HDMI-A": "HDMI", "HDMI-B": "HDMI", "DVI-D": "DVI", "DVI-I": "DVI", "DVI-A": "DVI", "eDP": "eDP"}.get(t, t)
+        if t in ("Writeback", "Virtual", "Unknown"):
+            continue
+        res[t] = res.get(t, 0) + 1
+        if read(c + "/status") == "connected":
+            conn.append(t)
+    if res:
+        res["connected"] = conn
+    return res
+
+
+def nvml_bus_widths():
+    """Разрядность шины видеопамяти карт NVIDIA через NVML: {"01:00.0": 128}."""
+    out = {}
+    try:
+        import ctypes
+        nv = ctypes.CDLL("libnvidia-ml.so.1")
+        if nv.nvmlInit_v2() != 0:
+            return out
+        n = ctypes.c_uint(0)
+        nv.nvmlDeviceGetCount_v2(ctypes.byref(n))
+        for i in range(n.value):
+            h = ctypes.c_void_p()
+            if nv.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)) != 0:
+                continue
+
+            class Pci(ctypes.Structure):
+                _fields_ = [("busIdLegacy", ctypes.c_char * 16), ("domain", ctypes.c_uint), ("bus", ctypes.c_uint),
+                            ("device", ctypes.c_uint), ("pciDeviceId", ctypes.c_uint), ("pciSubSystemId", ctypes.c_uint),
+                            ("busId", ctypes.c_char * 32)]
+            pci, w = Pci(), ctypes.c_uint(0)
+            if nv.nvmlDeviceGetPciInfo_v3(h, ctypes.byref(pci)) != 0:
+                continue
+            if nv.nvmlDeviceGetMemoryBusWidth(h, ctypes.byref(w)) == 0 and w.value:
+                out[f"{pci.bus:02x}:{pci.device:02x}.0"] = int(w.value)
+        nv.nvmlShutdown()
+    except Exception:
+        pass
+    return out
+
+
+def gpu_model_key(name):
+    m = re.search(r"\b(rtx|gtx|gt|rx|arc)\s?([a-z]?\d{3,4}[a-z]?)((\s(ti|super|xtx|xt|gre))*)\b", str(name).lower())
+    return re.sub(r"\s+", " ", m.group(0)).strip() if m else ""
+
+
+# Разрядность шины видеопамяти по модели (когда драйвер её не сообщает)
+GPU_BUS = {gpu_model_key(m): int(b) for m, b in (x.split("|") for x in (
+    "GT 1030|64;GTX 1650|128;RTX 3050|128;RTX 3060|192;RTX 4060|128;RTX 4060 Ti|128;RTX 4070|192;"
+    "RTX 4070 SUPER|192;RTX 4070 Ti SUPER|256;RTX 4080 SUPER|256;RTX 4090|384;RTX 5050|128;RTX 5060|128;"
+    "RTX 5060 Ti|128;RTX 5070|192;RTX 5070 Ti|256;RTX 5080|256;RTX 5090|512;RX 6600|128;RX 7600|128;"
+    "RX 7600 XT|128;RX 7700 XT|192;RX 7800 XT|256;RX 9060 XT|128;RX 9070|256;RX 9070 XT|256;"
+    "Arc A380|96;Arc A750|256;Arc A770|256;Arc B570|160;Arc B580|192").split(";"))}
 
 
 def vulkan_names():

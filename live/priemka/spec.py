@@ -2,6 +2,7 @@
 
 Статусы: ok — совпало, fail — не совпало, info — в партии не задано, показан только факт.
 """
+import math
 import re
 
 from util import link_text
@@ -228,21 +229,25 @@ def net_text(n):
     return s
 
 
-# ============================================================== позиции из ТЗ (требования «≥ 6», «Да», «DDR5»)
+# ============================================================== позиции из ТЗ/контракта («≥ 6» / «6», «Да», «DDR5»)
 # Требование (его разбирает «Программа приёмки» из .docx):
 #   {"id", "name", "raw": "≥ 6 Штука", "conds": [[">=", 6]] | [["yes", True]] | [["eq", "DDR5"]],
 #    "unit", "key": "cpu_cores" | "" (пусто — проверяет оператор глазами)}
-# Правило заказчика: заявлено «≥ N» — у нас должно быть РОВНО N. Больше — тоже годится, но нужно
-# допсоглашение (статус EXTRA, жёлтый). Меньше — не годен. Замеры (скорость SSD) — только «не ниже».
+# Правило заказчика: заявлено «≥ N» (ТЗ) или «N» (контракт) — у нас должно быть РОВНО N. Больше — тоже годится,
+# но нужно допсоглашение (статус EXTRA, жёлтый). Меньше — не годен. Замеры (скорость SSD) — только «не ниже».
 EXTRA, PENDING = "extra", "pending"
 MEASURED = {"ssd_read_mbps", "ssd_write_mbps"}
 SECTION = {"cpu": "Процессор", "ram": "Память", "ssd": "Накопители", "m2": "Накопители", "hdd": "Накопители",
-           "gpu": "Видеокарта", "audio": "Звук", "rj45": "Сеть", "wifi": "Сеть", "optical": "Дисковод"}
+           "gpu": "Видеокарта", "video": "Видеокарта", "audio": "Звук", "rj45": "Сеть", "wifi": "Сеть",
+           "optical": "Дисковод"}
 VISUAL = "Осмотр"
 KEYS = {"cpu_cores", "cpu_threads", "cpu_base_ghz", "cpu_boost_ghz", "cpu_l3_mb", "cpu_igpu", "ram_total_gb",
         "ram_module_gb", "ram_modules", "ram_type", "ram_speed", "ssd_read_mbps", "ssd_write_mbps", "ssd_iface",
         "m2_count", "m2_total_gb", "ssd_count", "ssd_total_gb", "hdd_count", "hdd_total_gb", "gpu_discrete",
-        "gpu_vram_gb", "gpu_mem_type", "audio", "rj45_count", "wifi", "optical"}
+        "gpu_vram_gb", "gpu_mem_type", "gpu_dp_count", "gpu_hdmi_count", "video_out", "audio", "rj45_count", "wifi",
+        "optical"}
+# разъёмы видеокарты читаются из драйвера; не прочитались — их проверяет оператор глазами
+SOFT = {"gpu_dp_count", "gpu_hdmi_count", "video_out"}
 ORDER = ["Процессор", "Память", "Накопители", "Видеокарта", "Звук", "Сеть", "Дисковод", VISUAL]
 
 
@@ -286,23 +291,58 @@ def _size(gb, tb=False):
     return _num(gb / 1000, "ТБ") if tb else _num(gb, "ГБ")
 
 
+def cpu_name(c):
+    """«12th Gen Intel(R) Core(TM) i5-12400F» → «Intel Core i5-12400F»."""
+    s = re.sub(r"\((R|TM|C)\)|®|™", "", str((c or {}).get("model") or ""))
+    s = re.sub(r"\b\d+(st|nd|rd|th) Gen ", "", s)
+    s = re.sub(r" @ ?[\d.]+ ?GHz| CPU\b| \d+-Core Processor| Processor\b", "", s, flags=re.I)
+    return " ".join(s.split())
+
+
+def gpu_text(g):
+    """«NVIDIA GeForce RTX 5060 · 8 ГБ GDDR7 · шина 128 бит · PCIe 4.0 x8»."""
+    t = g.get("mem_type") or GPU_MEM.get(gpu_key(g.get("name", "")), "")
+    mem = " ".join(x for x in (f"{g['vram_gb']} ГБ" if g.get("vram_gb") else "", t) if x)
+    l = g.get("pcie") or {}
+    link = f"PCIe {l['gen']}.0 x{l.get('width')}" if l.get("gen") else ""
+    return " · ".join(x for x in (g.get("name", ""), mem, f"шина {g['bus_bits']} бит" if g.get("bus_bits") else "", link) if x)
+
+
+def _with(txt, detail):
+    return f"{txt} ({detail})" if detail else txt
+
+
+def _outputs(inv, discrete_only):
+    gp = [g for g in inv.get("gpus", []) if not (discrete_only and g.get("integrated"))]
+    if not gp or not any(g.get("outputs") for g in gp):
+        return None
+    tot = {}
+    for g in gp:
+        for k, v in (g.get("outputs") or {}).items():
+            if k != "connected":
+                tot[k] = tot.get(k, 0) + v
+    return tot
+
+
 def actual(key, inv, measured=None, tb=False):
-    """(значение для сравнения, текст «по факту» в тех же единицах, что и «заявлено»). None — не определено."""
+    """(значение для сравнения, текст «по факту» в тех же единицах, что и «заявлено»). None — не определено.
+    В тексте — и конкретная модель: «10 шт. (Intel Core i5-12600KF)», «8 ГБ (NVIDIA GeForce RTX 5060)»."""
     c, r = inv.get("cpu", {}), inv.get("ram", {})
     mods = r.get("modules") or []
     gp = inv.get("gpus", [])
     disc = [g for g in gp if not g.get("integrated")]
     m = measured or {}
+    cn = cpu_name(c)
     if key == "cpu_cores":
-        return c.get("cores") or None, _num(c.get("cores") or 0, "шт.")
+        return c.get("cores") or None, _with(_num(c.get("cores") or 0, "шт."), cn)
     if key == "cpu_threads":
-        return c.get("threads") or None, _num(c.get("threads") or 0, "шт.")
+        return c.get("threads") or None, _with(_num(c.get("threads") or 0, "шт."), cn)
     if key in ("cpu_base_ghz", "cpu_boost_ghz"):
         v = (c.get("base_mhz" if key == "cpu_base_ghz" else "max_mhz") or 0) / 1000
-        return (round(v, 2), _num(round(v, 2), "ГГц")) if v else (None, "не определена")
+        return (round(v, 2), _with(_num(round(v, 2), "ГГц"), cn)) if v else (None, "не определена")
     if key == "cpu_l3_mb":
         v = c.get("l3_mb") or 0
-        return (v, _num(v, "МБ")) if v else (None, "не определён")
+        return (v, _with(_num(v, "МБ"), cn)) if v else (None, "не определён")
     if key == "cpu_igpu":
         ig = [g for g in gp if g.get("integrated")]
         if ig:
@@ -310,7 +350,12 @@ def actual(key, inv, measured=None, tb=False):
         nogfx = re.search(r"\d(k?f)\b", c.get("model", "").lower())
         return False, _yes(False, "процессор без графики" if nogfx else "не найден — отключён в BIOS?")
     if key == "ram_total_gb":
-        return r.get("total_gb") or None, _num(r.get("total_gb") or 0, "ГБ")
+        sizes = [x.get("size_gb") or 0 for x in mods]
+        det = (f"{len(sizes)} × {_num(sizes[0], 'ГБ')}" if sizes and len(set(sizes)) == 1 else
+               " + ".join(_num(x, "ГБ") for x in sizes))
+        parts = sorted({f"{x.get('vendor', '')} {x.get('part', '')}".strip() for x in mods} - {""})
+        det = ", ".join(x for x in [det, " ".join(x for x in (r.get("type"), str(r.get("speed") or "")) if x and x != "0")] + parts[:1] if x)
+        return r.get("total_gb") or None, _with(_num(r.get("total_gb") or 0, "ГБ"), det)
     if key == "ram_module_gb":
         if not mods:
             return None, "не определён"
@@ -325,36 +370,53 @@ def actual(key, inv, measured=None, tb=False):
         return r.get("speed") or None, _num(r["speed"], "МТ/с") if r.get("speed") else "не определена"
     if key in MEASURED:
         v = m.get(key)
-        src = f" ({m['src']})" if m.get("src") else ""
-        return (v, _num(v, "МБ/с") + src) if v else (None, "не измерено" + src)
+        det = ", ".join(x for x in (m.get("disk"), m.get("src")) if x)
+        return (v, _with(_num(v, "МБ/с"), det)) if v else (None, _with("не измерено", m.get("src")))
     if key == "ssd_iface":
         ds = _ssd(inv)
         nv = [d for d in ds if d["kind"] == "NVMe"]
         txt = (link_text(nv[0]) or "PCIe") if nv else (f"SATA ({ds[0]['kind']})" if ds else "нет SSD")
         return ("PCIe NVMe" if nv else "SATA" if ds else None), txt.split(" (")[0] if nv else txt
+    models = lambda ds: ", ".join(f"{d['model']} {_size(d['size_gb'], d['size_gb'] >= 2000)}" for d in ds)
     if key == "m2_count":
-        return len(_nvme(inv)), _num(len(_nvme(inv)), "шт.")
+        return len(_nvme(inv)), _with(_num(len(_nvme(inv)), "шт."), models(_nvme(inv)))
     if key == "m2_total_gb":
-        return sum(d["size_gb"] for d in _nvme(inv)), _size(sum(d["size_gb"] for d in _nvme(inv)), tb)
+        return sum(d["size_gb"] for d in _nvme(inv)), _with(_size(sum(d["size_gb"] for d in _nvme(inv)), tb), models(_nvme(inv)))
     if key == "ssd_count":
-        return len(_ssd(inv)), _num(len(_ssd(inv)), "шт.")
+        return len(_ssd(inv)), _with(_num(len(_ssd(inv)), "шт."), models(_ssd(inv)))
     if key == "ssd_total_gb":
-        return sum(d["size_gb"] for d in _ssd(inv)), _size(sum(d["size_gb"] for d in _ssd(inv)), tb)
+        return sum(d["size_gb"] for d in _ssd(inv)), _with(_size(sum(d["size_gb"] for d in _ssd(inv)), tb), models(_ssd(inv)))
     if key in ("hdd_count", "hdd_total_gb"):
         h = [d for d in inv.get("disks", []) if d.get("kind") == "HDD"]
         if key == "hdd_count":
-            return len(h), _num(len(h), "шт.")
-        return sum(d["size_gb"] for d in h), _size(sum(d["size_gb"] for d in h), tb)
+            return len(h), _with(_num(len(h), "шт."), models(h))
+        return sum(d["size_gb"] for d in h), _with(_size(sum(d["size_gb"] for d in h), tb), models(h))
+    card = disc[0]["name"] if disc else ""
     if key == "gpu_discrete":
         return bool(disc), _yes(bool(disc), ", ".join(g["name"] for g in disc))
     if key == "gpu_vram_gb":
         v = max([g.get("vram_gb") or 0 for g in disc] or [0])
-        return (v, _num(v, "ГБ")) if v else (None, "не определена" if disc else "нет видеокарты")
+        return (v, _with(_num(v, "ГБ"), card)) if v else (None, "не определена" if disc else "нет видеокарты")
     if key == "gpu_mem_type":
         if not disc:
             return None, "нет видеокарты"
         t = disc[0].get("mem_type") or GPU_MEM.get(gpu_key(disc[0]["name"]), "")
-        return (t or None), (t + ("" if disc[0].get("mem_type") else " (по модели карты)")) if t else "не определён"
+        return (t or None), _with(t + ("" if disc[0].get("mem_type") else " — по модели карты"), card) if t else "не определён"
+    if key in ("gpu_dp_count", "gpu_hdmi_count"):
+        if not disc:
+            return 0, "нет видеокарты"
+        o = _outputs(inv, True)
+        if o is None:
+            return None, "драйвер разъёмы не сообщил"
+        n = o.get("DP" if key == "gpu_dp_count" else "HDMI", 0)
+        allp = ", ".join(f"{v}× {k}" for k, v in sorted(o.items()))
+        return n, _with(_num(n, "шт."), f"{card}: {allp}")
+    if key == "video_out":
+        o = _outputs(inv, False)
+        if o is None:
+            return None, "драйвер разъёмы не сообщил"
+        txt = ", ".join(f"{k} ({v} шт.)" for k, v in sorted(o.items()))
+        return txt, txt
     if key == "audio":
         a = [x for x in inv.get("audio", []) if not x.get("hdmi")]
         return bool(a), _yes(bool(a))
@@ -371,7 +433,8 @@ def actual(key, inv, measured=None, tb=False):
 
 
 def _num_check(conds, v, measured):
-    """ok / extra / fail для числа v по условиям [[op, n], …]."""
+    """ok / extra / fail для числа v по условиям [[op, n], …]. «= N» (контракт: конкретное значение) — как «≥ N»:
+    меньше — не годен, больше — допсоглашение."""
     st = OK
     for op, n in conds:
         if op not in (">=", ">", "<=", "<", "="):
@@ -379,10 +442,10 @@ def _num_check(conds, v, measured):
         n = float(n)
         tol = max(abs(n) * 0.03, 0.01)  # 16 ГБ ≈ 15,9; 2,5 ГГц ≈ 2,49
         if measured:  # замер: «не ниже», с запасом 10% на погрешность
-            if op in (">=", ">") and v < n * 0.9:
+            if op in (">=", ">", "=") and v < n * 0.9:
                 return FAIL
             continue
-        if op == ">=":
+        if op in (">=", "="):
             if v < n - tol:
                 return FAIL
             if v > n + tol:
@@ -393,9 +456,21 @@ def _num_check(conds, v, measured):
             return FAIL
         elif op == "<" and v >= n:
             return FAIL
-        elif op == "=" and abs(v - n) > tol:
-            return FAIL
     return st
+
+
+def _dist(conds, v):
+    """Насколько значение далеко от заявленного (для выбора позиции): |ln(факт/заявлено)|."""
+    for op, n in conds:
+        if op in (">=", ">", "=", "<=", "<") and float(n) > 0 and v > 0:
+            return abs(math.log(v / float(n)))
+    return 0.0
+
+
+def by_eye(q, inv):
+    """Требование проверяет оператор глазами: программа его не умеет или (разъёмы) драйвер их не сообщил."""
+    key = q.get("key") or ""
+    return key not in KEYS or (key in SOFT and actual(key, inv or {})[0] is None)
 
 
 def eval_req(q, inv, measured=None, visual=None):
@@ -403,7 +478,7 @@ def eval_req(q, inv, measured=None, visual=None):
     key, conds = q.get("key") or "", q.get("conds") or []
     row = {"section": VISUAL, "param": q.get("name", ""), "expected": short_units(q.get("raw", "")), "actual": "",
            "status": PENDING, "note": "", "req": q.get("id"), "key": key if key in KEYS else ""}
-    if key not in KEYS:  # проверяет оператор глазами
+    if by_eye(q, inv):  # проверяет оператор глазами
         v = (visual or {}).get(q.get("id"))
         row["actual"] = {OK: "как заявлено", EXTRA: "больше заявленного", FAIL: "НЕ соответствует"}.get(
             v, "проверит оператор") + (f" ({visual['_src']})" if v and (visual or {}).get("_src") else "")
@@ -431,8 +506,9 @@ def eval_req(q, inv, measured=None, visual=None):
         row["status"] = OK if w and w in str(v).lower().replace(" ", "") else FAIL
     else:
         row["status"] = _num_check(conds, float(v), key in MEASURED)
+        row["dist"] = round(_dist(conds, float(v)), 4)
         if key in MEASURED and row["status"] == OK:
-            low = [float(n) for op, n in conds if op in (">=", ">") and float(v) < float(n)]
+            low = [float(n) for op, n in conds if op in (">=", ">", "=") and float(v) < float(n)]
             if low:
                 row["note"] = f"на {round((1 - float(v) / low[0]) * 100)}% ниже заявленного — в пределах погрешности замера"
     if row["status"] == EXTRA:
@@ -441,8 +517,28 @@ def eval_req(q, inv, measured=None, visual=None):
 
 
 def compare_reqs(reqs, inv, measured=None, visual=None):
-    rows = [eval_req(q, inv, measured, visual) for q in reqs or []]
+    rows = facts(inv, measured) + [eval_req(q, inv, measured, visual) for q in reqs or []]  # «что стоит» — первой строкой раздела
     return sorted(rows, key=lambda r: ORDER.index(r["section"]) if r["section"] in ORDER else 99)
+
+
+def facts(inv, measured=None):
+    """Справочные строки «что стоит» (без отметки): модель процессора, видеокарты с шиной, накопители."""
+    out = []
+    if (inv.get("cpu") or {}).get("model"):
+        out.append(_row("Процессор", "Модель", "—", cpu_name(inv["cpu"]), INFO))
+    for g in [g for g in inv.get("gpus", []) if not g.get("integrated")] or inv.get("gpus", [])[:1]:
+        out.append(_row("Видеокарта", "Модель", "—", gpu_text(g) + (" (встроенная)" if g.get("integrated") else ""), INFO))
+        lk = g.get("pcie") or {}
+        can = min(lk.get("width_max") or 0, lk.get("slot_width") or 99)
+        if not g.get("integrated") and lk.get("width") and can and lk["width"] < can:  # №215 03.12: x2 вместо x8
+            out.append(_row("Видеокарта", "Шина PCIe", f"x{can}", f"PCIe {lk.get('gen')}.0 x{lk['width']}", WARN,
+                            f"карта работает на x{lk['width']} вместо x{can} — проверьте, до конца ли она вставлена в слот"))
+    for d in inv.get("disks", []):
+        sp = (measured or {}).get("per_disk", {}).get(d.get("dev"))
+        out.append(_row("Накопители", "Диск " + d.get("dev", ""), "—",
+                        f"{d.get('model', '')} · {d.get('kind', '')} {_size(d['size_gb'], d['size_gb'] >= 2000)}"
+                        + (f" · {link_text(d)}" if link_text(d) else "") + (f" · чтение {sp} МБ/с" if sp else ""), INFO))
+    return out
 
 
 def compare_position(pos, inv, measured=None, visual=None):
@@ -454,25 +550,46 @@ def compare_position(pos, inv, measured=None, visual=None):
 
 def score(rows):
     """(не совпало, допсоглашений, совпало, проверено) по тому, что видно без тестов и осмотра."""
-    auto = [r for r in rows if r["section"] != VISUAL and r["status"] != PENDING]
+    auto = [r for r in rows if r["section"] != VISUAL and r["status"] in (OK, FAIL, EXTRA)]
     return (sum(r["status"] == FAIL for r in auto), sum(r["status"] == EXTRA for r in auto),
             sum(r["status"] == OK for r in auto), len(auto))
 
 
+def closeness(rows):
+    """Ключ выбора позиции: меньше несовпадений, потом — ближе значения (диск 980 ГБ ближе к 1000, чем к 480),
+    потом — больше совпавших."""
+    bad, extra, ok, _total = score(rows)
+    return bad, round(sum(r.get("dist", 0) for r in rows if r["status"] in (OK, FAIL, EXTRA)), 3), extra, -ok
+
+
 def components(inv):
-    """Комплектующие — для сравнения с эталонным ПК позиции."""
-    r, b = inv.get("ram", {}), inv.get("board") or {}
+    """Комплектующие — для сравнения с эталонным ПК позиции. Сравниваем по сути: модель процессора и видеокарты,
+    объём и тип памяти, тип и объём дисков. Модель SSD и ревизия платы у одинаковых ПК бывают разными —
+    это не повод гонять все тесты (отличие SSD проверит только тест накопителей)."""
+    r = inv.get("ram", {})
     return {
-        "Процессор": inv.get("cpu", {}).get("model", ""),
-        "Память": ", ".join(sorted(f"{_g(m.get('size_gb', 0))} ГБ {m.get('vendor', '')} {m.get('part', '')}".strip()
-                                   for m in r.get("modules", []))) or f"{_g(r.get('total_gb', 0))} ГБ",
+        "Процессор": cpu_name(inv.get("cpu", {})),
+        "Память": " + ".join(sorted(f"{_g(m.get('size_gb', 0))} ГБ" for m in r.get("modules", []))
+                             or [f"{_g(r.get('total_gb', 0))} ГБ"]) + (f" {r.get('type')}" if r.get("type") else ""),
         "Видеокарта": ", ".join(sorted(g["name"] for g in inv.get("gpus", []) if not g.get("integrated"))) or "встроенная",
-        "Накопители": ", ".join(sorted(f"{d['model']} {d['size_gb']} ГБ" for d in inv.get("disks", []))),
-        "Плата": f"{b.get('vendor', '')} {b.get('model', '')}".strip(),
+        "Накопители": ", ".join(sorted(f"{d['kind']} {round(d['size_gb'] / 10) * 10} ГБ" for d in inv.get("disks", []))),
     }
 
 
+def disk_models(inv):
+    return sorted(f"{d['model']} {d['size_gb']} ГБ" for d in inv.get("disks", []))
+
+
+# какой тест нужен, если узел отличается от эталона
+DIFF_TEST = {"Процессор": "cpu", "Память": "ram", "Видеокарта": "gpu", "Накопители": "disk", "Модель SSD": "disk"}
+
+
 def components_diff(a, b):
-    """Отличия комплектующих: [(узел, у эталона, у этого ПК)]."""
+    """Отличия комплектующих: [(узел, у эталона, у этого ПК)]. «Модель SSD» — отдельно: из-за неё нужен
+    только тест накопителей (скорость), остальное берётся у эталона."""
     ca, cb = components(a), components(b)
-    return [(k, ca[k], cb[k]) for k in ca if " ".join(ca[k].lower().split()) != " ".join(cb[k].lower().split())]
+    out = [(k, ca[k], cb[k]) for k in ca if " ".join(ca[k].lower().split()) != " ".join(cb[k].lower().split())]
+    da, db = disk_models(a), disk_models(b)
+    if not any(k == "Накопители" for k, _a, _b in out) and [x.lower() for x in da] != [x.lower() for x in db]:
+        out.append(("Модель SSD", ", ".join(x for x in da if x not in db), ", ".join(x for x in db if x not in da)))
+    return out

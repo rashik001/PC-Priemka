@@ -165,8 +165,19 @@ def find_previous(root, ids):
     return best
 
 
-def find_reference(root, batch_id, uid=None):
-    """Эталон позиции: ПК этой позиции, прошедший полную проверку (все тесты, без «не годен»), самый ранний."""
+def find_reference(root, batch_id, uid=None, acc=None):
+    """Эталон позиции: ПК этой позиции, прошедший полную проверку (все тесты, без «не годен»), самый ранний.
+    Сначала — на этой флешке; нет — эталон с другой флешки приёмки (его кладёт в партия.json программа приёмки)."""
+    best = _find_reference(root, batch_id, uid)
+    if best:
+        return best
+    r = ((acc or {}).get("references") or {}).get(batch_id)
+    if r and r.get("uid") != uid and r.get("inventory"):
+        return dict(r, _other_flash=True)
+    return None
+
+
+def _find_reference(root, batch_id, uid=None):
     best = None
     for r in all_reports(root):
         if r.get("batch_id") != batch_id or r.get("uid") == uid or not r.get("full_tests"):
@@ -180,8 +191,16 @@ def find_reference(root, batch_id, uid=None):
     return best
 
 
-def find_inspected(root, batch_id, uid=None):
-    """ПК этой позиции, у которого оператор сам провёл осмотр корпуса (самый ранний)."""
+def find_inspected(root, batch_id, uid=None, acc=None):
+    """ПК этой позиции, у которого оператор сам провёл осмотр корпуса (самый ранний; можно с другой флешки)."""
+    best = _find_inspected(root, batch_id, uid)
+    if best:
+        return best
+    r = ((acc or {}).get("inspected") or {}).get(batch_id)
+    return r if r and r.get("uid") != uid and r.get("visual") else None
+
+
+def _find_inspected(root, batch_id, uid=None):
     best = None
     for r in all_reports(root):
         if r.get("batch_id") != batch_id or r.get("uid") == uid or not r.get("visual_done") or r.get("visual_from"):

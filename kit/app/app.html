@@ -138,11 +138,11 @@ a{color:var(--acc);cursor:pointer}
 <section id="t-batch" class="hide">
   <div class="card">
     <h2 id="accTitle">Позиции приёмки</h2>
-    <p class="mut small">Позиции берутся из технического задания (ТЗ) контракта: загрузите файл Word — программа найдёт таблицу характеристик и требования каждой позиции.
+    <p class="mut small">Позиции берутся из <b>контракта</b> (спецификация поставщика — конкретные значения: «6 шт.», «512 ГБ») или из ТЗ («≥ 6»): загрузите файл Word — программа найдёт таблицу характеристик каждой позиции. Если в файле есть и спецификация, и ТЗ — берётся спецификация.
       На флешке оператор сам выбирает позицию, а программа подсвечивает самую подходящую по характеристикам. Номера ПК сквозные на всю приёмку.</p>
     <div id="batchList"></div>
     <div class="row" style="margin-top:14px">
-      <button class="b" id="loadTZ">Загрузить ТЗ (.docx)</button><input type="file" id="tzFile" accept=".docx" class="hide">
+      <button class="b" id="loadTZ">Загрузить контракт / ТЗ (.docx)</button><input type="file" id="tzFile" accept=".docx" class="hide">
       <button class="b" id="loadPFO">Загрузить таблицу ответственных (.xlsx)</button><input type="file" id="pfoFile" accept=".xlsx,.xls" class="hide">
       <button class="b g" id="addBatch">+ Позиция вручную</button>
       <button class="b g" id="newAcc">Начать новую приёмку…</button>
@@ -160,7 +160,8 @@ a{color:var(--acc);cursor:pointer}
     <h2 id="tzTitle"></h2>
     <p class="mut small">Проверьте, как программа поняла требования. <b>Авто</b> — сверяется на флешке само (ядра, кэш, память, SSD, видеокарта, звук, сеть).
       <b>Осмотр</b> — оператор отмечает в конце проверки (разъёмы, кнопки, блок питания, кулер).<br>
-      Правило сверки: заявлено «≥ N» — должно быть ровно N; больше — годен, но <b style="color:var(--warn)">нужно допсоглашение</b>; меньше — не годен.
+      Правило сверки: заявлено «N» (контракт) или «≥ N» (ТЗ) — должно быть ровно N; больше — годен, но <b style="color:var(--warn)">нужно допсоглашение</b>; меньше — не годен.
+      В колонке «По факту» на флешке — и конкретная модель (процессор, видеокарта с шиной памяти, SSD).
       Скорость SSD — замер: не ниже заявленной (допуск 10% на погрешность).</p>
     <div id="tzBody"></div>
     <div class="row" style="margin-top:14px"><button class="b" id="tzSave">Записать позиции на флешку</button><button class="b g" id="tzCancel">Отмена</button></div>
@@ -426,6 +427,9 @@ function docxTables(xml) {
 }
 // что проверяется автоматически (ключ — как его понимает программа на флешке); остальное — осмотр оператором
 const REQ_KEYS = [
+  [/количеств[а-яё]* порт[а-яё]* displayport|количеств[а-яё]* порт[а-яё]* dp\b/, "gpu_dp_count"],
+  [/количеств[а-яё]* порт[а-яё]* hdmi/, "gpu_hdmi_count"],
+  [/тип[а-яё]* порт[а-яё]* видеовыход|тип[а-яё]* видеовыход/, "video_out"],
   [/количеств[а-яё]* ядер/, "cpu_cores"], [/количеств[а-яё]* поток/, "cpu_threads"],
   [/частот[а-яё]* процессора.*(максимал|турбо)|(максимал|турбо)[а-яё]* частот[а-яё]* процессора/, "cpu_boost_ghz"],
   [/частот[а-яё]* процессора|базов[а-яё]* частот/, "cpu_base_ghz"],
@@ -449,12 +453,16 @@ const REQ_KEYS = [
   [/wi-?fi|беспроводн[а-яё]* сет/, "wifi"],
   [/оптическ[а-яё]* привод|dvd/, "optical"],
 ];
-const reqKey = name => { const n = name.toLowerCase().replace(/\s+/g, " "); for (const [re, k] of REQ_KEYS) if (re.test(n)) return k; return ""; };
+// латинские буквы-двойники в русских словах («Cкорость» с латинской C — так в контракте 149 ОАЭФ) → кириллица
+const LAT = {A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", X: "Х", a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у"};
+const fixLat = t => String(t).replace(/[A-Za-zА-Яа-яЁё]+/g, w => /[А-Яа-яЁё]/.test(w) ? w.replace(/[ABCEHKMOPTXaceopxy]/g, c => LAT[c]) : w);
+const reqKey = name => { const n = fixLat(name).toLowerCase().replace(/\s+/g, " "); for (const [re, k] of REQ_KEYS) if (re.test(n)) return k; return ""; };
 const GB_KEYS = ["ram_total_gb", "ram_module_gb", "m2_total_gb", "ssd_total_gb", "hdd_total_gb", "gpu_vram_gb"];
 function parseReq(line, id) {
+  line = line.replace(/[;.]\s*$/, "");
   const k = line.lastIndexOf(":");
   if (k < 1) return null;
-  const name = line.slice(0, k).replace(/\s+/g, " ").trim(), raw = line.slice(k + 1).replace(/\s+/g, " ").trim();
+  const name = fixLat(line.slice(0, k)).replace(/\s+/g, " ").trim(), raw = line.slice(k + 1).replace(/\s+/g, " ").trim();
   if (!name || !raw) return null;
   const re = /(≥|≤|>=|<=|>|<|=)\s*(\d+(?:[.,]\d+)?)/g, conds = [];
   let m;
@@ -473,11 +481,24 @@ function parseReq(line, id) {
   if (mul !== 1) conds.forEach(c => { if (typeof c[1] === "number") c[1] = +(c[1] * mul).toFixed(3); });
   return {id, name, raw, conds, unit, key};
 }
-// позиции из таблицы «Основные характеристики»: строка с номером в первом столбце начинает позицию
+// позиции из таблицы характеристик: строка с номером в первом столбце начинает позицию.
+// Контракт: «Спецификация — сведения о товаре из заявки поставщика» (конкретные значения «6 Штука»); ТЗ: «≥ 6 Штука».
+// В контракте есть обе таблицы — берём спецификацию (в ней то, что поставщик обязался поставить).
 function parseTZ(tables) {
+  const found = [];
   for (const rows of tables) {
+    const pos = parseTable(rows);
+    if (pos.length) found.push(pos);
+  }
+  const ge = ps => { const q = ps.flatMap(p => p.reqs); return q.filter(x => x.conds.some(c => c[0] === ">=")).length / (q.length || 1); };
+  found.sort((a, b) => ge(a) - ge(b));
+  const best = found[0] || [];
+  best.kind = best.length && ge(best) < 0.2 ? "contract" : "tz";
+  return best;
+}
+function parseTable(rows) {
     const hi = rows.findIndex(r => r.some(c => /характеристик/i.test(c)));
-    if (hi < 0 || hi > 2) continue;
+    if (hi < 0 || hi > 2) return [];
     const head = rows[hi].map(c => c.toLowerCase().replace(/\s+/g, " "));
     const ci = head.findIndex(h => h.includes("характеристик"));
     const qi = head.findIndex(h => /^кол-?\s*во|количество/.test(h.replace(/[\n ]+/g, "")));
@@ -488,8 +509,11 @@ function parseTZ(tables) {
     for (const r of rows.slice(hi + 1)) {
       const num = (r[0] || "").trim();
       if (/^\d{1,3}\.?$/.test(num)) {
-        cur = {num: parseInt(num, 10), title: (r[ni] || "").replace(/\s+/g, " ").trim(), ktru: (r[ki] || "").trim(),
-               count: parseInt((r[qi] || "").replace(/\D+/g, ""), 10) || undefined, reqs: []};
+        // кол-во: свой столбец; в спецификации контракта его заголовок в объединённой строке — тогда ячейка перед «Штука»
+        const ui = r.findIndex((c, j) => j > 0 && /^(штук|шт\.?$)/i.test((c || "").trim()));
+        const cnt = qi >= 0 ? r[qi] : ui > 0 ? r[ui - 1] : "";
+        cur = {num: parseInt(num, 10), title: (r[ni] || "").split("\n")[0].replace(/\s+/g, " ").trim(), ktru: ki >= 0 ? (r[ki] || "").trim() : "",
+               count: parseInt((cnt || "").replace(/\D+/g, ""), 10) || undefined, reqs: []};
         pos.push(cur);
       }
       if (!cur || ci < 0) continue;
@@ -498,10 +522,7 @@ function parseTZ(tables) {
         if (q) cur.reqs.push(q);
       }
     }
-    const good = pos.filter(p => p.reqs.length);
-    if (good.length) return good;
-  }
-  return [];
+    return pos.filter(p => p.reqs.length);
 }
 async function readTZ(buf) { return parseTZ(docxTables(await unzipText(buf, "word/document.xml"))); }
 // ---------- /ТЗ ----------
@@ -634,6 +655,7 @@ async function loadFlash() {
         try { await writeFile(f.h, "партия.json", accJSON()); } catch (e) {} }
     }
   } else st.missingSt = [];
+  if (st.acc) await syncRefs();
   st.needShort = DESK ? Math.max(0, needCount() - st.flashes.filter(f => !f.err).length) : 0;
   findDups();
   await assignOwners();
@@ -641,6 +663,26 @@ async function loadFlash() {
   $("flashState").textContent = (st.flashes.length > 1 ? `флешек: ${st.flashes.length}` : "флешка: " + st.flash.name) + (st.acc ? " · " + accTitle() : "");
   if (!DESK) { $("reload").classList.remove("hide"); $("addFlash").classList.remove("hide"); }
   renderFlashList(); renderFlash(); renderBatchList(); renderOwners();
+}
+// Эталон позиции (первый ПК с полной проверкой) и осмотр корпуса — общие для всех флешек приёмки:
+// кладём их в партия.json, и ПК на флешке 2 берёт эталон, проверенный на флешке 1 (раньше у каждой флешки был свой)
+async function syncRefs() {
+  const refs = {}, insp = {}, first = (a, b) => !a || (b.started || "") < (a.started || "");
+  for (const r of st.reports) {
+    if (r._dup) continue;
+    const bad = (r.tests || []).concat(r.manual || []).some(t => t.status === "fail");
+    if (r.full_tests && ["ok", "warn"].includes(r.verdict_code) && r.inventory && !bad && first(refs[r.batch_id], r)) refs[r.batch_id] = r;
+    if (r.visual_done && !r.visual_from && r.visual && first(insp[r.batch_id], r)) insp[r.batch_id] = r;
+  }
+  const R = {}, I = {};
+  for (const [b, r] of Object.entries(refs)) R[b] = {number: r.number, uid: r.uid, station: r._st, started: r.started, batch_id: b,
+    full_tests: true, inventory: r.inventory, tests: (r.tests || []).filter(t => t.key === "disk").map(t => ({key: t.key, title: t.title, status: t.status, data: t.data}))};
+  for (const [b, r] of Object.entries(insp)) I[b] = {number: r.number, uid: r.uid, station: r._st, visual: r.visual};
+  const sig = o => JSON.stringify(Object.entries(o || {}).map(([b, x]) => [b, x.uid]).sort());
+  if (sig(R) === sig(st.acc.references) && sig(I) === sig(st.acc.inspected)) return;
+  st.acc.references = R; st.acc.inspected = I;
+  const main = sigAcc(st.acc);
+  for (const f of st.flashes) if (!f.err && f.acc && sigAcc(f.acc) === main) { try { await writeFile(f.h, "партия.json", accJSON()); } catch (e) {} }
 }
 function renderFlashList() {
   const multi = st.flashes.length > 1, main = sigAcc(st.acc);
@@ -996,7 +1038,7 @@ function renderBatchList() {
     return `<div class="bl"><div class="grow"><b>${esc(b.name)}</b> <span class="mut small">· ${b.count ? b.count + " ПК" : "кол-во не указано"}${n ? ` · проверено ${n}` : ""}</span>
       <div class="small mut">${esc(b.reqs ? reqSummary(b) : specText(b.spec))}</div></div>
       <button class="b g" data-ed="${i}">Изменить</button><button class="b g" data-del="${i}" title="Удалить позицию">Удалить</button></div>`;
-  }).join("") : `<p class="mut">На флешке пока нет позиций — нажмите «Загрузить ТЗ (.docx)».</p>`;
+  }).join("") : `<p class="mut">На флешке пока нет позиций — нажмите «Загрузить контракт / ТЗ (.docx)».</p>`;
   $("batchList").querySelectorAll("[data-ed]").forEach(b => b.onclick = () => editBatch(bs[+b.dataset.ed]));
   $("batchList").querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteBatch(bs[+b.dataset.del]));
 }
@@ -1091,11 +1133,12 @@ async function clearReports() {
 // ---------- импорт ТЗ ----------
 st.tz = null;
 const SHORT = {cpu_cores: "ядер", cpu_l3_mb: "L3", cpu_base_ghz: "частота", ram_total_gb: "ОЗУ", m2_total_gb: "SSD M.2",
-               ssd_total_gb: "SSD", gpu_vram_gb: "видеопамять", gpu_discrete: "видеокарта"};
+               ssd_total_gb: "SSD", hdd_total_gb: "HDD", gpu_vram_gb: "видеопамять", gpu_mem_type: "", gpu_discrete: "видеокарта"};
 function reqSummary(b) {
   const q = b.reqs || [], auto = q.filter(x => x.key).length;
-  const main = q.filter(x => SHORT[x.key]).map(x => `${SHORT[x.key]} ${shortUnits(x.raw).replace(/ шт\.$/, "")}`);
-  return [b.ktru, `требований ${q.length}: авто ${auto}, осмотр ${q.length - auto}`, ...main].filter(Boolean).join(" · ");
+  const main = q.filter(x => x.key in SHORT && !(x.key === "gpu_discrete" && /да/i.test(x.raw) && q.some(y => y.key === "gpu_vram_gb")))
+    .map(x => `${SHORT[x.key]} ${shortUnits(x.raw).replace(/ шт\.$/, "")}`.trim());
+  return [b.source_kind === "contract" ? "по контракту" : b.ktru, `требований ${q.length}: авто ${auto}, осмотр ${q.length - auto}`, ...main].filter(Boolean).join(" · ");
 }
 // «≥ 2.5 Гигагерц» → «≥ 2,5 ГГц», «≥ 6 Штука» → «≥ 6 шт.» — так же, как на флешке
 const UNITS = [[/мегабайт\S* в секунду/gi, "МБ/с"], [/гигабайт\S* в секунду/gi, "ГБ/с"], [/мегатранзакц\S* в секунду/gi, "МТ/с"],
@@ -1117,8 +1160,8 @@ $("tzFile").onchange = async () => {
   try {
     const pos = await readTZ(await f.arrayBuffer());
     if (!pos.length) return msg("listMsg", `В файле «${esc(f.name)}» не найдена таблица характеристик позиций (столбец «Характеристики…»).`, "err");
-    st.tz = {file: f.name, pos}; msg("listMsg", "");
-    $("tzTitle").textContent = `ТЗ «${f.name}» — позиций: ${pos.length}, ПК: ${pos.reduce((a, p) => a + (p.count || 0), 0)}`;
+    st.tz = {file: f.name, pos, kind: pos.kind}; msg("listMsg", "");
+    $("tzTitle").textContent = `${pos.kind === "contract" ? "Контракт (спецификация поставщика)" : "ТЗ"} «${f.name}» — позиций: ${pos.length}, ПК: ${pos.reduce((a, p) => a + (p.count || 0), 0)}`;
     $("tzBody").innerHTML = pos.map(p => `<h3>Позиция ${p.num} — ${esc(p.title)}${p.count ? ` · ${p.count} шт.` : ""}
       <span class="mut small">${esc(p.ktru)}</span></h3>` + reqTable(p.reqs)).join("");
     $("tzCard").classList.remove("hide"); msg("tzMsg", "");
@@ -1138,7 +1181,7 @@ $("tzSave").onclick = async () => {
   st.acc.batches = st.tz.pos.map(p => {
     const name = `Позиция ${p.num} — ${p.title}`, same = cur.find(b => b.name === name);  // та же позиция — тот же id: отчёты и эталон сохраняются
     return {batch_id: same?.batch_id || `${today}-poz${p.num}-${Math.random().toString(36).slice(2, 6)}`, name, created: same?.created || today,
-            num: p.num, count: p.count, ktru: p.ktru, source: st.tz.file, reqs: p.reqs, spec: {}, tests: same?.tests || std};
+            num: p.num, count: p.count, ktru: p.ktru, source: st.tz.file, source_kind: st.tz.kind, reqs: p.reqs, spec: {}, tests: same?.tests || std};
   });
   await writeAcc();
   $("tzCard").classList.add("hide"); st.tz = null;
@@ -1201,11 +1244,24 @@ const VENDORS = [[/Micro-Star/i, "MSI"], [/ASUSTeK/i, "ASUS"], [/Gigabyte/i, "Gi
 const vendor = v => { for (const [re, n] of VENDORS) if (re.test(v || "")) return n; return String(v || "").replace(/,? (Co\.|Ltd\.?|Inc\.?|Corporation|Technology)/gi, "").trim(); };
 const diskLink = d => d.pcie?.gen ? `PCIe ${d.pcie.gen}.0 x${d.pcie.width || "?"}` : d.sata?.current ? `SATA ${d.sata.current.replace("Gb/s", "Гбит/с")}`
   : d.kind === "NVMe" ? "PCIe" : "SATA";
+// тип и разрядность шины видеопамяти по модели (драйвер NVIDIA тип памяти не сообщает; в старых отчётах шины нет)
+const GPU_TAB = Object.fromEntries(("GT 1030|GDDR5|64;GTX 1650|GDDR6|128;RTX 3050|GDDR6|128;RTX 3060|GDDR6|192;RTX 4060|GDDR6|128;" +
+  "RTX 4060 Ti|GDDR6|128;RTX 4070|GDDR6X|192;RTX 4070 SUPER|GDDR6X|192;RTX 4070 Ti SUPER|GDDR6X|256;RTX 4080 SUPER|GDDR6X|256;" +
+  "RTX 4090|GDDR6X|384;RTX 5050|GDDR6|128;RTX 5060|GDDR7|128;RTX 5060 Ti|GDDR7|128;RTX 5070|GDDR7|192;RTX 5070 Ti|GDDR7|256;" +
+  "RTX 5080|GDDR7|256;RTX 5090|GDDR7|512;RX 7600|GDDR6|128;RX 7600 XT|GDDR6|128;RX 9060 XT|GDDR6|128;RX 9070 XT|GDDR6|256;" +
+  "Arc B570|GDDR6|160;Arc B580|GDDR6|192").split(";").map(x => x.split("|")).map(([m, t, b]) => [gpuKey(m), {t, b: +b}]));
+function gpuKey(n) { const m = String(n || "").toLowerCase().match(/\b(rtx|gtx|gt|rx|arc)\s?([a-z]?\d{3,4}[a-z]?)((\s(ti|super|xtx|xt|gre))*)\b/); return m ? m[0].replace(/\s+/g, " ") : ""; }
+function gpuText(g) {
+  const tab = GPU_TAB[gpuKey(g.name)] || {}, l = g.pcie || {}, t = g.mem_type || tab.t, b = g.bus_bits || tab.b;
+  return [g.name.replace(/^NVIDIA GeForce /, ""), [g.vram_gb ? g.vram_gb + " ГБ" : "", t].filter(Boolean).join(" "),
+          b ? `шина ${b} бит` : "", l.gen ? `PCIe ${l.gen}.0 x${l.width}` : ""].filter(Boolean).join(" · ");
+}
 // замеры дисков: свои или — если ПК прошёл без тестов как эталон — эталона
 function diskData(r) {
   const own = (r.tests || []).find(t => t.key === "disk")?.data;
   if (own) return [own, ""];
-  const ref = r.reference_uid && st.reports.find(x => x.uid === r.reference_uid);
+  const ref = r.reference_uid && (st.reports.find(x => x.uid === r.reference_uid) ||
+    Object.values(st.acc?.references || {}).find(x => x.uid === r.reference_uid));
   const d = ref && (ref.tests || []).find(t => t.key === "disk")?.data;
   return d ? [d, ` (эталон №${String(ref.number).padStart(2, "0")})`] : [{}, ""];
 }
@@ -1226,7 +1282,7 @@ function actRows() {
       "Плата": `${vendor(b.vendor)} ${b.model || ""}`.trim(),
       "Процессор": tidy(i.cpu?.model),
       "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}`.trim() : "",
-      "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(g => g.name.replace(/^NVIDIA GeForce /, "") + (g.vram_gb ? ` ${g.vram_gb} ГБ` : "")).join("\n") || "встроенная",
+      "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(gpuText).join("\n") || "встроенная",
       "Накопитель": per(d => tidy(d.model)),
       "Тип": per(d => d.kind || ""),
       "Интерфейс": per(diskLink),
@@ -1286,16 +1342,31 @@ function specText(s, b) {
   if (s.optical) p.push("DVD");
   return p.join(" · ");
 }
-function actWorkbook() {
+// данные акта для Excel: строки, итоги, позиции, ответственные (столбец «Дубли» — только если есть повторы)
+function actPayload() {
   const rows = actRows().map(r => { const o = {...r}; delete o._r; return o; });
-  const head = [["АКТ приёмки компьютерной техники"], [accTitle()],
-                ...batches().map(b => [`${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${specText(b.spec, b)}`]), []];
-  const ws = XLSX.utils.aoa_to_sheet(head);
-  XLSX.utils.sheet_add_json(ws, rows, {origin: "A" + (head.length + 1)});
-  ws["!cols"] = [5, 7, ...(st.flashes.length > 1 ? [7] : []), 26, 16, 18, 24, 26, 18, 24, 30, 7, 14, 9, 12, 12, 18, 20, 40, 50, 16, 14, 40].map(w => ({wch: w}));
-  if (st.acc?.owners?.length) {  // столбцы ответственного идут после серийного №
-    const c = ws["!cols"], at = st.flashes.length > 1 ? 5 : 4; c.splice(at, 0, {wch: 34}, {wch: 16}, {wch: 12});
-  }
+  let cols = Object.keys(rows[0] || {});
+  if (!rows.some(r => r["Дубли"])) cols = cols.filter(c => c !== "Дубли");
+  const all = actRows().map(r => r._r).filter(r => !r._dup), n = k => all.filter(r => r.verdict_code === k).length;
+  const owners = st.acc?.owners?.length ? st.acc.owners.map(o => ({fio: o.fio, post: o.post, dept: o.dept, req: o.req, pos: o.pos, count: o.count,
+    pcs: (o._got || []).map(r => ({"ID": r.pc_id || "", "№": pad(r.number), "Серийный № ПК": serialOf(r), "MAC": macOf(r),
+      "Вердикт": String(r.verdict || "").replace(" · НУЖНО ДОПСОГЛАШЕНИЕ", "")}))})) : null;
+  return {title: "АКТ приёмки компьютерной техники", acc: accTitle(), cols, rows: rows.map(r => Object.fromEntries(cols.map(c => [c, r[c] ?? ""]))),
+    summary: `Позиций: ${batches().length} · проверено ПК: ${all.length}${totalCount() ? " из " + totalCount() : ""} · годен: ${n("ok")} · ` +
+             `с замечаниями: ${n("warn")} · не годен: ${n("fail")}`,
+    positions_title: batches().some(b => b.source_kind === "contract") ? "Позиции контракта" : "Позиции (требования ТЗ)",
+    positions: batches().map(b => `${b.name}${b.count ? ` (${b.count} шт.)` : ""}: ${specText(b.spec, b)}`), owners};
+}
+function actWorkbook() {
+  const P = actPayload(), rows = P.rows;
+  const ws = XLSX.utils.json_to_sheet(rows, {header: P.cols});
+  XLSX.utils.sheet_add_aoa(ws, [[], [P.title], [P.acc], [P.summary], [], [P.positions_title], ...P.positions.map(x => [x]), [],
+    ["Приёмку провели: _______________________ / _______________ /     «___» __________ 20__ г."]], {origin: "A" + (rows.length + 2)});
+  const W = {"№": 5, "ID": 7, "Флешка": 7, "Позиция": 26, "Серийный № ПК": 16, "Ответственный": 34, "Отдел": 16, "Заявка": 12, "MAC": 18,
+    "Плата": 24, "Процессор": 26, "Память": 18, "Видеокарта": 34, "Накопитель": 30, "Тип": 7, "Интерфейс": 14, "Объём, ГБ": 9,
+    "Чтение, МБ/с": 12, "Запись, МБ/с": 12, "S/N накопителя": 18, "Вердикт": 20, "Допсоглашение": 40, "Замечания": 50, "Дата проверки": 16, "Инв. номер": 14, "Дубли": 40};
+  ws["!cols"] = P.cols.map(c => ({wch: W[c] || 14}));
+  ws["!autofilter"] = {ref: `A1:${XLSX.utils.encode_col(P.cols.length - 1)}${rows.length + 1}`};
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Акт");
   if (st.acc?.owners?.length) {  // кому какие ПК — для передачи
     const list = [];
@@ -1312,7 +1383,14 @@ function actWorkbook() {
 }
 function actFileName() { return `Акт ${slug(accTitle())} ${new Date().toISOString().slice(0, 10)}.xlsx`; }
 $("actDups").onchange = renderAct;
-$("actXlsx").onclick = () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err"); XLSX.writeFile(actWorkbook(), actFileName()); };
+$("actXlsx").onclick = async () => {
+  if (!st.flash) return msg("actMsg", "Выберите флешку.", "err");
+  if (!DESK) return XLSX.writeFile(actWorkbook(), actFileName());
+  try {  // программа: оформленный Excel (заливка вердиктов, рамки, фильтр, закреплены названия столбцов, печать A4)
+    const p = await papi().act_xlsx(JSON.stringify(actPayload()), actFileName());
+    if (p) { msg("actMsg", `Сохранено: ${esc(p)} <a id="openX">открыть</a>`, "ok"); $("openX").onclick = () => papi().open_path(p); }
+  } catch (e) { msg("actMsg", "Не удалось сохранить Excel: " + esc(e.message || e) + " (файл открыт в Excel? закройте его)", "err"); }
+};
 $("actPrint").onclick = () => { renderAct(); pageSize("A4 landscape"); window.print(); };
 $("actArchive").onclick = async () => { if (!st.flash) return msg("actMsg", "Выберите флешку.", "err");
   const ok = await archiveBatch(); if (ok) msg("actMsg", "Приёмка сохранена в архив: " + esc(ok), "ok"); };

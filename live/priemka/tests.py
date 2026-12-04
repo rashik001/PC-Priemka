@@ -29,8 +29,19 @@ def _worst(*st):
     return OK
 
 
+def _oom_first():
+    """В процессе теста: при нехватке памяти система убивает его первым, а не программу приёмки и не X."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("1000")
+    except Exception:
+        pass
+
+
 def _spawn(cmd, **kw):
     # кодировка явно и без падений: странный байт в выводе теста не должен ронять весь тест
+    if os.name == "posix":
+        kw.setdefault("preexec_fn", _oom_first)
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                             errors="replace", start_new_session=True, **kw)
 
@@ -195,19 +206,27 @@ def test_ram(cfg, progress, stop):
 # ---------------------------------------------------------------- диски
 WRITE_OFF = 1 << 30  # запись — только с 1 ГиБ от начала и не ближе 1 ГиБ к концу: таблицу GPT не задеваем
 WRITE_MAX = 8 << 30  # и не больше 8 ГиБ
+# Скорость чтения — как её меряют производитель и CrystalDiskMark (Strelec): последовательно блоками 1 МиБ по участку
+# 1 ГиБ, очередь 8 (SEQ1M Q8T1) и очередь 32 × 4 потока — берём лучшее. Раньше читали весь диск подряд одним
+# потоком: SSD без своего кэша (DRAM-less, HMB) так выдаёт вдвое меньше паспорта (позиция 5: 3339 вместо ~7000).
+SEQ_SPAN = 1 << 30
 
 
 def _write_span(size_b):
     return min(WRITE_MAX, max(1 << 28, size_b - 2 * WRITE_OFF))
 
 
-def _fio(dev, rw, bs, sec, size_b=0):
-    cmd = ["fio", f"--name={rw}", f"--filename=/dev/{dev}", f"--rw={rw}", f"--bs={bs}", "--iodepth=32",
+def _fio(dev, rw, bs, sec, size_b=0, depth=32, jobs=1, span=None):
+    cmd = ["fio", f"--name={rw}", f"--filename=/dev/{dev}", f"--rw={rw}", f"--bs={bs}", f"--iodepth={depth}",
            "--ioengine=libaio", "--direct=1", f"--runtime={sec}", "--time_based", "--output-format=json"]
+    if jobs > 1:
+        cmd += [f"--numjobs={jobs}", "--group_reporting"]
     if "write" in rw:
         cmd += [f"--offset={WRITE_OFF}", f"--size={_write_span(size_b)}"]
     else:
         cmd += ["--readonly"]
+        if span and size_b > WRITE_OFF + span:
+            cmd += [f"--offset={WRITE_OFF}", f"--size={span}"]
     return _spawn(cmd)
 
 
@@ -312,13 +331,19 @@ def test_disks(cfg, progress, stop, inv):
         # скорость. Чтение — всегда (данные не трогаем). Запись — только если диск был чистым.
         size_b = int(d["size_gb"] * 1e9)
         do_write = blank and cfg.get("disk_write", True) and size_b > 4 * WRITE_OFF
-        phases = [("read", "1M", sec, "Последовательное чтение"), ("randread", "4k", rsec, "Случайное чтение 4K")]
-        if do_write:
-            phases += [("write", "1M", sec, "Последовательная запись"), ("randwrite", "4k", rsec, "Случайная запись 4K")]
+        half = max(5, sec // 2)
+        # чистый диск: сначала запись (как CrystalDiskMark — пишет тестовый файл), потом чтение записанного участка;
+        # с непустого участка чтение честное (не нули), с пустого SSD вернул бы нули без чтения флеш-памяти
+        reads = [("read", "1M", half, "Чтение (как CrystalDiskMark, очередь 8)", 8, 1),
+                 ("read32", "1M", half, "Чтение (очередь 32 × 4)", 32, 4),
+                 ("randread", "4k", rsec, "Случайное чтение 4K", 32, 1)]
+        writes = [("write", "1M", sec, "Последовательная запись", 32, 1), ("randwrite", "4k", rsec, "Случайная запись 4K", 32, 1)]
+        phases = (writes[:1] + reads + writes[1:]) if do_write else reads
         total = sum(p[2] for p in phases)
         res, done, raw = {}, 0, {}
-        for rw, bs, t, label in phases:
-            skipped, out = _timed(_fio(d["dev"], rw, bs, t, size_b), t,
+        for rw, bs, t, label, depth, jobs in phases:
+            mode = "read" if rw == "read32" else rw
+            skipped, out = _timed(_fio(d["dev"], mode, bs, t, size_b, depth, jobs, SEQ_SPAN if mode == "read" else None), t,
                                   lambda f, tt, b=done, w=t: progress((i + (b + f * w) / total) / n, f"{d['dev']}: {tt}"),
                                   stop, f"{label} {d['dev']}")
             done += t
@@ -330,7 +355,8 @@ def test_disks(cfg, progress, stop, inv):
             run(["blkdiscard", "-f", "-o", str(WRITE_OFF), "-l", str(_write_span(size_b)), f"/dev/{d['dev']}"], 120)
         if stop.is_set():
             return _res("disk", "Накопители", SKIP, "пропущено оператором")
-        mbps, _ = res.get("read", (None, None))
+        seq = [x for x in (res.get("read", (None,))[0], res.get("read32", (None,))[0]) if x]
+        mbps = max(seq) if seq else None
         _, iops = res.get("randread", (None, None))
         wmbps, _ = res.get("write", (None, None))
         _, wiops = res.get("randwrite", (None, None))
@@ -355,7 +381,7 @@ def test_disks(cfg, progress, stop, inv):
         smart = ("норма" if s.get("passed") else "НЕИСПРАВЕН" if s.get("passed") is False else "нет данных") + \
             (f", наработка {s['hours']} ч" if s.get("hours") is not None else "")
         lines.append(f"    • SMART: {smart}")
-        lines.append(f"    • Чтение: {mbps or '—'} МБ/с, случайное 4K: {_iops(iops)} IOPS")
+        lines.append(f"    • Чтение: {mbps or '—'} МБ/с (как CrystalDiskMark: участок 1 ГиБ), случайное 4K: {_iops(iops)} IOPS")
         if do_write:
             lines.append(f"    • Запись: {wmbps or '—'} МБ/с, случайная 4K: {_iops(wiops)} IOPS")
         elif not blank:
@@ -375,7 +401,11 @@ def test_gpu(cfg, progress, stop, inv):
     sec = int(cfg.get("gpu_s", 60))
     if DEMO:
         return _demo("gpu", "Видеокарта", sec, progress, stop,
-                     _res("gpu", "Видеокарта", OK, "видеопамять без ошибок · 71 °C · PCIe 5.0 x8 · 145 Вт"))
+                     _res("gpu", "Видеокарта", OK, "видеопамять без ошибок · 71 °C · PCIe 4.0 x8 · 145 Вт"))
+    if not any(not g["integrated"] for g in inv["gpus"]):
+        # у встроенной графики своей памяти нет (это ОЗУ — её проверяет тест памяти); memtest_vulkan на ней
+        # забирает ОЗУ и вешал ПК. Изображение и 3D встроенной графики проверяются вручную
+        return _res("gpu", "Видеокарта", OK, "встроенная графика: изображение и 3D — ручные проверки")
     nvd = inv.get("nvidia_driver") or {}
     if nvd.get("needed") and not nvd.get("loaded"):
         return _res("gpu", "Видеокарта", FAIL, "драйвер NVIDIA не запустился — тест невозможен",
@@ -463,6 +493,10 @@ def test_gpu(cfg, progress, stop, inv):
         if flags & 0x48:
             st = _worst(st, WARN)
             notes.append("сброс частот из-за перегрева")
+    bus = next((g.get("bus_bits") for g in inv["gpus"] if not g["integrated"] and g.get("bus_bits")), None)
+    if bus:
+        summ_parts.append(f"шина памяти {bus} бит")
+        data["bus_bits"] = bus
     return _res("gpu", "Видеокарта", st, " · ".join(x for x in summ_parts if x), notes, data)
 
 
