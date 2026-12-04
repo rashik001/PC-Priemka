@@ -341,7 +341,9 @@ class Api:
         return act_xlsx.build(json.loads(payload), p)
 
     def open_path(self, path):
-        os.startfile(path)
+        # через Проводник: иначе Excel унаследует от программы путь поиска библиотек, подхватит их из папки
+        # «программа» и не даст её обновить, пока открыт
+        subprocess.Popen(["explorer", path])
         return True
 
     def show_in_folder(self, path):
@@ -359,13 +361,17 @@ def main():
     if tlog:
         def loaded():
             time.sleep(1.5)
-            st = win.evaluate_js('document.getElementById("flashState").textContent')
+            st = win.evaluate_js('document.getElementById("flashState").textContent + " · акт: " + (typeof posShort === "function" ? "новый" : "СТАРЫЙ")')
             with open(tlog, "w", encoding="utf-8") as f:
                 f.write(f"loaded {loaded.t:.2f} s; через 1,5 с: {st}")
             win.destroy()
         win.events.loaded += lambda: (setattr(loaded, "t", time.time() - T0), loaded())
     store = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "PriemkaPC")
     os.makedirs(store, exist_ok=True)
+    # кеш страницы — долой: иначе после обновления программы окно показывает старую версию интерфейса
+    # (так 04.12 выгрузился акт старого вида). Настройки (Local Storage) не трогаем.
+    for d in ("Cache", "Code Cache", "Service Worker"):
+        shutil.rmtree(os.path.join(store, "EBWebView", "Default", d), ignore_errors=True)
     webview.start(private_mode=False, storage_path=store, debug=bool(os.environ.get("PRIEMKA_DEBUG")))
 
 
