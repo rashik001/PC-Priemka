@@ -140,6 +140,7 @@ class App:
         self.batches = []
         self.crashed_test = None
         self.partial = None
+        self._bgd = None  # фоновый тест накопителей
         _protect_ui()
 
     # ------------------------------------------------------------ каркас
@@ -344,6 +345,10 @@ class App:
         self.batch = NOSPEC
         self.ids = hw.identity(inv)
         prev = storage.find_previous(self.flash, self.ids) if self.flash else None
+        # тест накопителей — сразу, фоном, у каждого ПК (если в прошлый раз ПК завис не на нём)
+        self._bgd = None
+        if self._crashed_on(prev) != "disk":
+            self._bg_disk_start()
         if prev:
             self.show_previous(prev)
         else:
@@ -479,6 +484,8 @@ class App:
         if self.flash and self.batch is not NOSPEC:
             self.reference = storage.find_reference(self.flash, self.batch["batch_id"], self.rep["uid"], self.acc)
         self.plan = []
+        if self._bgd and not self._bgd["done"]:
+            self.rep.setdefault("data", {})["running_test"] = "disk"
         self.save()  # номер занят сразу — даже если выключат посреди проверки
         self.show_compare()
 
@@ -596,7 +603,7 @@ class App:
         ref = self.reference
         self.rep["reference"] = ref["number"]
         self.rep["reference_uid"] = ref.get("uid")
-        what = "остальные тесты" if only else "Тесты"
+        what = "остальные тесты" if only or self._bgd else "Тесты"
         return {"key": "ref", "title": "Тесты работоспособности", "status": "ok",
                 "summary": f"{what} не проводились: комплектующие как у эталона №{ref['number']:02d}, "
                            f"он прошёл полную проверку", "details": [], "data": {}}
@@ -762,6 +769,8 @@ class App:
             keys = [k for k, _t in auto]
             on = set(preselect) if preselect is not None else set(keys)
             on.discard(self.crashed_test)  # на нём ПК завис — по умолчанию не повторяем
+            if self._bgd:
+                on.add("disk")
             on |= {k for k, _t in manual if cfg.get(k, k != "sound") and preselect is None}
             self._choice = on
         on = self._choice
@@ -801,10 +810,14 @@ class App:
             dur = f"{sec // 60} мин" if sec >= 60 else f"{sec} с"
             self.label(row, f"[{j + 1}]  {'☑' if sel else '☐'}  {t}", "text", C["fg"] if sel else C["mut"], bgc).pack(anchor="w")
             note = what.get(k, "") + f" · ~{dur}"
+            if k == "disk" and self._bgd:
+                note = what[k] + (" · уже проверено фоном" if self._bgd["done"] else
+                                  f" · идёт фоном с включения ПК ({int(self._bgd['frac'] * 100)}%)") + " · всегда"
             if k == self.crashed_test:
                 note += " · ⚠ в прошлый раз на этом тесте ПК завис"
             self.label(row, note, "tiny", C["warn"] if k == self.crashed_test else C["mut"], bgc).pack(anchor="w", padx=int(54 * self.s))
-            flip = lambda _e=None, kk=k: (on.symmetric_difference_update({kk}), self.choose_tests())
+            flip = lambda _e=None, kk=k: (on.symmetric_difference_update({kk}) if not (kk == "disk" and self._bgd) else None,
+                                          self.choose_tests())
             for w in [row] + row.winfo_children():
                 w.bind("<Button-1>", flip)
             if j < 9:
@@ -816,7 +829,9 @@ class App:
             plan.append(("cpu", "Процессор", lambda p, s: tests.test_cpu(cfg, p, s)))
         if cfg.get("ram_s"):
             plan.append(("ram", "Оперативная память", lambda p, s: tests.test_ram(cfg, p, s)))
-        if cfg.get("disk_s"):
+        if self._bgd:  # тест накопителей уже идёт фоном — первым в списке: дождаться его, потом нагрузочные
+            plan.insert(0, ("disk", "Накопители", self._bg_disk_wait))
+        elif cfg.get("disk_s"):
             plan.append(("disk", "Накопители", lambda p, s: tests.test_disks(cfg, p, s, self.inv)))
         # тест видеопамяти — только у дискретной карты: у встроенной своей памяти нет (это ОЗУ, её проверяет
         # тест памяти), а memtest_vulkan на встроенной графике забирает ОЗУ и вешал ПК (позиция 1, 03.12)
@@ -834,7 +849,7 @@ class App:
         self.cfg = cfg
         full = self._auto_plan(cfg)
         keys = [k for k, _t, _f in full]
-        sel = keys if only is None else [k for k in keys if k in only]
+        sel = keys if only is None else [k for k in keys if k in only or (k == "disk" and self._bgd)]
         self.partial = sel if self.reference and set(sel) != set(keys) else None
         if not self.partial:
             self.rep.pop("reference", None)
@@ -875,7 +890,7 @@ class App:
                            "details": [], "data": {}}
         done = {x["key"] for x in self.rep.get("tests", []) + self.rep.get("manual", [])}
         for k, t, _f in getattr(self, "plan", []):
-            if k not in done:
+            if k not in done and not (k == "disk" and self._bgd):  # фоновый тест дисков — дождёмся перед итогом
                 self.rep["tests"].append(sk(k, t))
         self._tests_done()
         self.rep.setdefault("manual", [])
@@ -961,6 +976,89 @@ class App:
         self.rep.setdefault("data", {})["running_test"] = key
         self.save()
         self.bg(lambda: fn(progress, stop), done)
+
+    # ------------------------------------------------------------ фоновый тест накопителей
+    # Диск — то, что у ПК одной позиции бывает разным (03.12: SSD разных производителей в одной позиции), поэтому
+    # его проверяем у каждого ПК, даже если остальное — по эталону. Запускается сразу после сбора характеристик:
+    # пока оператор смотрит сверку, выбирает тесты и осматривает корпус, тест (~25–50 с на диск) уже идёт.
+    # Процессор и экран почти не нагружает. Нагрузочные тесты начинаются только после него — замеры честные.
+    def _bg_disk_start(self):
+        cfg = {"disk_s": 15}
+        for b in self.batches[:1]:
+            t = b.get("tests") or {}
+            cfg.update({k: t[k] for k in ("disk_s", "disk_write", "gpt_init") if k in t})
+        cfg["disk_s"] = cfg.get("disk_s") or 15
+        b = self._bgd = {"res": None, "done": False, "frac": 0.0, "text": "запуск…", "stop": threading.Event()}
+
+        def prog(frac, text):
+            b["frac"], b["text"] = frac, text
+
+        def work():
+            try:
+                return tests.test_disks(cfg, prog, b["stop"], self.inv)
+            except Exception as ex:
+                traceback.print_exc()
+                return {"key": "disk", "title": "Накопители", "status": "fail",
+                        "summary": f"тест завершился с ошибкой программы: {type(ex).__name__}: {ex}",
+                        "details": traceback.format_exc().splitlines()[-6:], "data": {}}
+
+        def done(res):
+            b["res"], b["done"] = res, True
+            if self.rep and (self.rep.get("data") or {}).get("running_test") == "disk":
+                self.rep["data"].pop("running_test")
+                self.save()
+
+        threading.Thread(target=lambda: (lambda r: self.later(lambda: done(r)))(work()), daemon=True).start()
+
+    def _bg_disk_wait(self, progress, stop):
+        """Пункт «Накопители» в списке тестов: дождаться фонового теста (S — остановить его)."""
+        b = self._bgd
+        while not b["done"]:
+            if stop.is_set():
+                if self.tests_back:  # «к сверке» — фоновый тест не останавливаем
+                    return {"key": "disk", "title": "Накопители", "status": "skip", "summary": "", "details": [], "data": {}}
+                b["stop"].set()
+            progress(b["frac"], b["text"])
+            time.sleep(0.3)
+        return dict(b["res"])
+
+    def _bg_disk_pending(self, cont):
+        """Перед итогом: фоновый тест дисков ещё идёт — показать, сколько осталось, и продолжить, когда закончится."""
+        b = self._bgd
+        if not b or b["done"]:
+            return False
+        fr = self.clear()
+        self.header(fr, "Дожидаемся проверки накопителей", "Тест дисков идёт фоном с включения ПК — осталось немного.")
+        bar = tk.Canvas(fr, height=int(34 * self.s), bg=C["soft"], highlightthickness=0)
+        bar.pack(fill="x", pady=(int(30 * self.s), 0))
+        status = self.label(fr, b["text"], "text", C["mut"])
+        status.pack(anchor="w", pady=10)
+
+        def stop():
+            b["stop"].set()
+            status.config(text="останавливаю…")
+        self.buttons(fr, [("Пропустить  [S]", ["s"], C["skip"], stop)])
+
+        def tick():
+            if b["done"]:
+                return cont()
+            try:
+                w = bar.winfo_width()
+                bar.delete("all")
+                bar.create_rectangle(0, 0, int(w * max(0, min(1, b["frac"]))), int(34 * self.s), fill=C["bar"], width=0)
+                if not b["stop"].is_set():
+                    status.config(text=b["text"])
+            except tk.TclError:
+                return
+            self.root.after(300, tick)
+        self.root.after(100, tick)
+        return True
+
+    def _put_disk(self):
+        """Результат фонового теста дисков — в отчёт (если его там ещё нет)."""
+        b = self._bgd
+        if b and b["done"] and not any(t.get("key") == "disk" for t in self.rep.get("tests", [])):
+            self.rep.setdefault("tests", []).append(dict(b["res"]))
 
     # ------------------------------------------------------------ 4. ручные проверки
     def manual_start(self):
@@ -1225,7 +1323,7 @@ class App:
                 codes.append(t["status"])
                 det = [] if t.get("list") else t.get("details") or []
                 probs.append(f"{t['title']}: {t['summary']}" + ("; " + "; ".join(det) if det else ""))
-        if not self.rep["tests"] and not self.rep["manual"]:
+        if not any(t["key"] != "disk" for t in self.rep["tests"]) and not self.rep["manual"]:
             codes.append("skip")
             probs.append("тесты работоспособности не проводились")
         code = "fail" if "fail" in codes else ("warn" if codes else "ok")
@@ -1250,13 +1348,16 @@ class App:
                 out.append((t["status"], t["title"], "\n".join(det), True))
                 continue
             out.append((t["status"], t["title"], t["summary"] + ("\n" + "\n".join(det) if det else "")))
-        if not self.rep["tests"] and not self.rep["manual"]:
+        if not any(t["key"] != "disk" for t in self.rep["tests"]) and not self.rep["manual"]:
             out.append(("skip", "Тесты", "не проводились"))
         if self.rep.get("operator_note"):
             out.append(("note", "Комментарий", self.rep["operator_note"]))
         return out
 
     def finish(self):
+        if self._bg_disk_pending(self.finish):
+            return
+        self._put_disk()
         self.rep["finished"] = storage.now()
         self.verdict()
         self.rep.setdefault("data", {})["usb_events"] = storage.usb_events()  # сбои USB за сеанс — в отчёт
