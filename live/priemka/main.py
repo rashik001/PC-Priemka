@@ -526,7 +526,7 @@ class App:
             self.label(fr, "⚠ " + self.batch_warning, "small", C["warn"]).pack(anchor="w", pady=(6, 0))
         # эталон позиции
         ref, diff = self.reference, None
-        items = [("Дальше — тесты  [Enter]", ["return", "space"], C["info"], self.start_tests),
+        items = [("Дальше — тесты  [Enter]", ["return", "space"], C["info"], self.choose_tests),
                  ("Без тестов  [F]", ["f"], C["skip"], self.to_end)]
         if ref:
             diff = specmod.components_diff(ref.get("inventory") or {}, self.inv)
@@ -536,13 +536,13 @@ class App:
                 self.label(fr, f"✔ Комплектующие такие же, как у {name} (прошёл полную проверку "
                                f"{ref.get('started', '')[:10]}) — тесты не нужны.", "small", C["ok"]).pack(anchor="w", pady=(6, 0))
                 items = [("Дальше без тестов  [Enter]", ["return", "space"], C["info"], self.use_reference),
-                         ("Всё равно провести тесты  [T]", ["t"], C["skip"], self.start_tests)]
+                         ("Всё равно провести тесты  [T]", ["t"], C["skip"], self.choose_tests)]
             elif need:
                 what = ", ".join(TEST_NAMES[k] for k in need)
                 self.label(fr, f"⚠ Отличается от {name}: " + "; ".join(f"{k}: {a} → {b}" for k, a, b in diff) +
                            f". Остальное как у эталона — тесты только: {what}.", "small", C["warn"]).pack(anchor="w", pady=(6, 0))
-                items = [(f"Дальше — тест: {what}  [Enter]", ["return", "space"], C["info"], lambda: self.start_tests(need)),
-                         ("Все тесты  [T]", ["t"], C["skip"], self.start_tests),
+                items = [(f"Дальше — тест: {what}  [Enter]", ["return", "space"], C["info"], lambda: self.choose_tests(need)),
+                         ("Все тесты  [T]", ["t"], C["skip"], self.choose_tests),
                          ("Без тестов  [F]", ["f"], C["skip"], self.to_end)]
         elif self.batch is not NOSPEC:
             self.label(fr, "Первый ПК позиции — полная проверка. Он станет эталоном: следующие ПК с такими же "
@@ -644,9 +644,10 @@ class App:
 
     def visual_check(self, vis, back=None):
         fr = self.clear()
-        self.header(fr, "Осмотр корпуса", "Сверьте с ТЗ то, что видно только глазами. Отметьте строки, где не так; "
-                                         "неотмеченные считаются «как заявлено». Осмотр нужен один раз на позицию — "
-                                         "следующие ПК возьмут этот результат.", back or self.step_back)
+        self.header(fr, "Осмотр корпуса", "Всё с клавиатуры: ↑↓ — строка, 1 / 2 / 3 — ответ (и сразу следующая строка), "
+                                         "←→ — сменить ответ, A — всё как заявлено, Enter — готово. Неотмеченные строки "
+                                         "считаются «как заявлено». Осмотр нужен один раз на позицию — следующие ПК возьмут "
+                                         "этот результат.", back or self.step_back)
         self.rep.setdefault("visual", {})
         self.rep["visual"].pop("_src", None)
         painters = []
@@ -666,7 +667,51 @@ class App:
                           ("✔ Всё как заявлено  [A]", ["a"], C["ok"], all_ok)])
         grid = self.scroll_area(fr)
         font, cell = "small", dict(sticky="nsew", padx=2, pady=2, ipadx=int(8 * self.s), ipady=int(4 * self.s))
-        for c, h in enumerate(["Что проверить", "Заявлено", "По факту"]):
+        rows = []  # (ячейка названия, варианты [(значение)], paint)
+        cur = [0]
+
+        def show_cur():
+            for j, (nm, _o, _p, zb) in enumerate(rows):
+                on = j == cur[0]
+                nm.configure(bg="#dbe7ff" if on else zb, text=("▶ " if on else "") + vis[j].get("name", ""))
+            if not rows:
+                return
+            cv = grid.master  # прокрутить, чтобы текущая строка была видна
+            try:
+                grid.update_idletasks()
+                y, hh, ch = rows[cur[0]][0].winfo_y(), max(1, grid.winfo_height()), cv.winfo_height()
+                top = cv.canvasy(0)
+                if y < top or y + rows[cur[0]][0].winfo_height() > top + ch:
+                    cv.yview_moveto(max(0, y - ch / 3) / hh)
+            except tk.TclError:
+                pass
+
+        def move(d):
+            if rows:
+                cur[0] = max(0, min(len(rows) - 1, cur[0] + d))
+                show_cur()
+
+        def choose(n, step=True):
+            if not rows:
+                return
+            _nm, opts, paint, _zb = rows[cur[0]]
+            if n < len(opts):
+                self.rep["visual"][vis[cur[0]]["id"]] = opts[n]
+                paint()
+                if step:
+                    move(1)
+
+        def cycle(d):
+            if not rows:
+                return
+            _nm, opts, _p, _zb = rows[cur[0]]
+            now = self.rep["visual"].get(vis[cur[0]]["id"], "ok")
+            i = opts.index(now) if now in opts else 0
+            choose((i + d) % len(opts), step=False)
+        self.keys.update({"up": lambda: move(-1), "down": lambda: move(1), "left": lambda: cycle(-1),
+                          "right": lambda: cycle(1), "1": lambda: choose(0), "2": lambda: choose(1),
+                          "3": lambda: choose(2), "prior": lambda: move(-5), "next": lambda: move(5)})
+        for c, h in enumerate(["Что проверить", "Заявлено", "По факту:  1   /   2   /   3"]):
             self.label(grid, h, "tiny", C["mut"], "#e8e8ed").grid(row=0, column=c, columnspan=1 if c < 2 else 3, **cell)
         for i, q in enumerate(vis, 1):
             conds = q.get("conds") or []
@@ -678,7 +723,8 @@ class App:
             else:
                 opts = [("Соответствует", "ok"), ("Не соответствует", "fail")]
             zebra = C["bg"] if i % 2 else "#f7f7f9"
-            self.label(grid, q.get("name", ""), font, C["fg"], zebra, wrap=int(self.W * 0.38)).grid(row=i, column=0, **cell)
+            nm = self.label(grid, q.get("name", ""), font, C["fg"], zebra, wrap=int(self.W * 0.38))
+            nm.grid(row=i, column=0, **cell)
             self.label(grid, specmod.short_units(q.get("raw", "")), font, C["fg"], zebra, wrap=int(self.W * 0.14)).grid(row=i, column=1, **cell)
             btns = []
 
@@ -688,24 +734,83 @@ class App:
                     on = cur == val
                     b.configure(bg=C[val] if on else C["soft"], fg="#fff" if on else C["fg"])
             for c, (text, val) in enumerate(opts):
-                b = self.label(grid, text, font, C["fg"], C["soft"], cursor="hand2")
+                b = self.label(grid, f"{c + 1}  {text}", font, C["fg"], C["soft"], cursor="hand2")
                 b.grid(row=i, column=2 + c, **cell)
-                b.bind("<Button-1>", lambda _e, qid=q["id"], v=val, p=paint: (self.rep["visual"].__setitem__(qid, v), p()))
+                b.bind("<Button-1>", lambda _e, qid=q["id"], v=val, p=paint, j=i - 1: (
+                    self.rep["visual"].__setitem__(qid, v), p(), cur.__setitem__(0, j), show_cur()))
                 btns.append((b, val))
             paint()
             painters.append(paint)
+            rows.append((nm, [v for _t, v in opts], paint, zebra))
         grid.columnconfigure(0, weight=1)
+        self.root.after(50, show_cur)
 
     # ------------------------------------------------------------ 3. автотесты
-    def start_tests(self, only=None):
-        """Тесты. only — только эти (ПК отличается от эталона, например, моделью SSD), остальное — по эталону."""
+    def _test_cfg(self):
         cfg = {"cpu_s": 60, "ram_s": 120, "disk_s": 15, "gpu_s": 60, "display": True, "3d": True, "sound": False}
         cfg.update(self.batch.get("tests") or {})
-        self.cfg = cfg
-        self.partial = list(only) if only and self.reference else None
-        if not self.partial:
-            self.rep.pop("reference", None)
-            self.rep.pop("reference_uid", None)
+        return cfg
+
+    def choose_tests(self, preselect=None):
+        """Перед тестами — какие провести. По умолчанию отмечены все (или только нужные, если ПК как эталон,
+        но с другим SSD); Enter — «Запустить все тесты» / «Запустить выбранные»."""
+        cfg = self._test_cfg()
+        auto = [(k, t) for k, t, _f in self._auto_plan(cfg)]
+        manual = [(k, t) for k, t in self.MANUAL]
+        if getattr(self, "_choice_uid", None) != self.rep["uid"] or preselect is not None or not hasattr(self, "_choice"):
+            self._choice_uid = self.rep["uid"]
+            keys = [k for k, _t in auto]
+            on = set(preselect) if preselect is not None else set(keys)
+            on.discard(self.crashed_test)  # на нём ПК завис — по умолчанию не повторяем
+            on |= {k for k, _t in manual if cfg.get(k, k != "sound") and preselect is None}
+            self._choice = on
+        on = self._choice
+        mins = {"cpu": cfg.get("cpu_s", 60), "ram": cfg.get("ram_s", 120), "disk": 30 * max(1, len(self.inv.get("disks", []))),
+                "gpu": cfg.get("gpu_s", 60), "display": 30, "3d": 45, "sound": 15}
+        what = {"cpu": "полная нагрузка, температура, частота", "ram": "проверка памяти на ошибки",
+                "disk": "SMART, скорость чтения и записи (как CrystalDiskMark)", "gpu": "видеопамять, температура, шина PCIe",
+                "display": "цвета на весь экран — смотрите полосы и битые пиксели", "3d": "3D-анимация ~40 с",
+                "sound": "сигнал в колонки или наушники"}
+        fr = self.clear()
+        self.header(fr, "Какие тесты провести?", "Щелчок или цифра — отметить / снять. Enter — запустить.",
+                    self.show_compare)
+        items = auto + manual
+        n_on = sum(k in on for k, _t in items)
+
+        def go():
+            self.start_tests([k for k, _t in auto if k in on], [k for k, _t in manual if k in on])
+        main_on = all(k in on for k, _t in items if k != "sound")  # звук — по желанию (нужны колонки)
+        label = "Запустить все тесты  [Enter]" if main_on else f"Запустить выбранные ({n_on})  [Enter]"
+        btns = [(label, ["return", "space"], C["info"], go)]
+        if not main_on:
+            btns.append(("Отметить все  [A]", ["a"], C["skip"], lambda: (on.update(k for k, _t in items), self.choose_tests())))
+        btns.append(("Без тестов  [F]", ["f"], C["skip"], self.to_end))
+        self.buttons(fr, btns)
+        area = self.scroll_area(fr)
+        pad = int(12 * self.s)
+        for j, (k, t) in enumerate(items):
+            if j == len(auto):
+                self.label(area, "Ручные проверки (смотрит оператор)", "small", C["mut"]).pack(anchor="w", pady=(int(14 * self.s), 0))
+            elif j == 0:
+                self.label(area, "Автоматические тесты", "small", C["mut"]).pack(anchor="w")
+            sel = k in on
+            bgc = C["soft"]
+            row = tk.Frame(area, bg=bgc, padx=pad, pady=int(6 * self.s), cursor="hand2")
+            row.pack(fill="x", pady=int(4 * self.s))
+            sec = mins.get(k, 30)
+            dur = f"{sec // 60} мин" if sec >= 60 else f"{sec} с"
+            self.label(row, f"[{j + 1}]  {'☑' if sel else '☐'}  {t}", "text", C["fg"] if sel else C["mut"], bgc).pack(anchor="w")
+            note = what.get(k, "") + f" · ~{dur}"
+            if k == self.crashed_test:
+                note += " · ⚠ в прошлый раз на этом тесте ПК завис"
+            self.label(row, note, "tiny", C["warn"] if k == self.crashed_test else C["mut"], bgc).pack(anchor="w", padx=int(54 * self.s))
+            flip = lambda _e=None, kk=k: (on.symmetric_difference_update({kk}), self.choose_tests())
+            for w in [row] + row.winfo_children():
+                w.bind("<Button-1>", flip)
+            if j < 9:
+                self.keys[str(j + 1)] = flip
+
+    def _auto_plan(self, cfg):
         plan = []
         if cfg.get("cpu_s"):
             plan.append(("cpu", "Процессор", lambda p, s: tests.test_cpu(cfg, p, s)))
@@ -717,18 +822,34 @@ class App:
         # тест памяти), а memtest_vulkan на встроенной графике забирает ОЗУ и вешал ПК (позиция 1, 03.12)
         if cfg.get("gpu_s") and any(not g["integrated"] for g in self.inv["gpus"]):
             plan.append(("gpu", "Видеокарта", lambda p, s: tests.test_gpu(cfg, p, s, self.inv)))
-        if self.partial:
-            plan = [x for x in plan if x[0] in self.partial]
+        return plan
+
+    def start_tests(self, only=None, manual=None):
+        """Тесты. only — какие автотесты (None — все); manual — какие ручные проверки (None — как в позиции).
+        Есть эталон и выбраны не все — остальное по эталону; эталона нет — невыбранные «не проводились»."""
+        cfg = self._test_cfg()
+        if manual is not None:
+            for k, _t in self.MANUAL:
+                cfg[k] = k in manual
+        self.cfg = cfg
+        full = self._auto_plan(cfg)
+        keys = [k for k, _t, _f in full]
+        sel = keys if only is None else [k for k in keys if k in only]
+        self.partial = sel if self.reference and set(sel) != set(keys) else None
+        if not self.partial:
+            self.rep.pop("reference", None)
+            self.rep.pop("reference_uid", None)
+        plan = [x for x in full if x[0] in sel]
         self.rep["tests"] = []
-        if self.crashed_test and any(k == self.crashed_test for k, _t, _f in plan):
+        k = self.crashed_test
+        if k in keys and k not in sel:
             # в прошлый раз на этом тесте ПК завис/перезагрузился — второй раз не вешаем, а пишем в замечания
-            k = self.crashed_test
-            plan = [x for x in plan if x[0] != k]
             self._crashed_res = {"key": k, "title": TEST_TITLES.get(k, k),
                                  "status": "warn", "summary": "не проводился: в прошлый раз на этом тесте ПК завис "
                                                               "или перезагрузился", "details": [], "data": {}}
         else:
             self._crashed_res = None
+        self._unselected = [] if self.partial else [(x, t) for x, t, _f in full if x not in sel and x != k]
         self.plan = plan
         self.skipping_all = False
         self.tests_back = False
@@ -741,6 +862,10 @@ class App:
             self._crashed_res = None
         if self.partial and self.reference and not any(t["key"] == "ref" for t in self.rep["tests"]):
             self.rep["tests"].append(self._ref_test(self.partial))
+        for k, t in getattr(self, "_unselected", []):
+            self.rep["tests"].append({"key": k, "title": t, "status": "skip", "summary": "не проводился (не выбран)",
+                                      "details": [], "data": {}})
+        self._unselected = []
 
     MANUAL = (("display", "Монитор и видеовыход"), ("3d", "3D-графика"), ("sound", "Звук"))
 

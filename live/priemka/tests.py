@@ -311,14 +311,19 @@ def test_disks(cfg, progress, stop, inv):
             if (s.get("hours") or 0) > 50:
                 notes.append(f"наработка {s['hours']} ч — диск, похоже, не новый")
                 st = _worst(st, WARN)
-            if (s.get("written_gb") or 0) > 200:
-                notes.append(f"записано {s['written_gb']} ГБ — диск, похоже, не новый")
+            # новый SSD после заводской проверки: записан примерно один раз целиком (03.12: 400–500 ГБ на 512 ГБ при
+            # наработке 0–2 ч) — это норма. «Не новый» — если записано заметно больше полутора объёмов диска
+            wr = s.get("written_gb") or 0
+            if wr > d["size_gb"] * 1.5 + 50:
+                notes.append(f"записано {wr} ГБ (больше полутора объёмов диска) — диск, похоже, не новый")
                 st = _worst(st, WARN)
         ls, ln = _link_notes(d)
         st, notes = _worst(st, ls), notes + ln
 
-        # чистый (неинициализированный) диск: на нём можно проверить запись и разметить в GPT
+        # чистый (неинициализированный) диск: на нём можно проверить запись и разметить в GPT.
+        # Без разметки и ФС (новый, после заводской проверки) — запись тоже проверяем: данных пользователя нет
         blank = hw.disk_blank(d["dev"])
+        unused = blank or hw.disk_unused(d["dev"])
         gpt = None
         if cfg.get("gpt_init") and blank:
             progress(i / n, f"{d['dev']}: разметка GPT")
@@ -330,7 +335,7 @@ def test_disks(cfg, progress, stop, inv):
 
         # скорость. Чтение — всегда (данные не трогаем). Запись — только если диск был чистым.
         size_b = int(d["size_gb"] * 1e9)
-        do_write = blank and cfg.get("disk_write", True) and size_b > 4 * WRITE_OFF
+        do_write = unused and cfg.get("disk_write", True) and size_b > 4 * WRITE_OFF
         half = max(5, sec // 2)
         # чистый диск: сначала запись (как CrystalDiskMark — пишет тестовый файл), потом чтение записанного участка;
         # с непустого участка чтение честное (не нули), с пустого SSD вернул бы нули без чтения флеш-памяти
@@ -384,8 +389,8 @@ def test_disks(cfg, progress, stop, inv):
         lines.append(f"    • Чтение: {mbps or '—'} МБ/с (как CrystalDiskMark: участок 1 ГиБ), случайное 4K: {_iops(iops)} IOPS")
         if do_write:
             lines.append(f"    • Запись: {wmbps or '—'} МБ/с, случайная 4K: {_iops(wiops)} IOPS")
-        elif not blank:
-            lines.append("    • Запись: не проверялась — на диске есть данные")
+        elif not unused:
+            lines.append("    • Запись: не проверялась — на диске есть разделы (установлена система или данные)")
         for nt in notes:
             lines.append(f"    • {nt[:1].upper() + nt[1:]}")
         all_notes += [f"{d['dev']}: {nt}" for nt in notes]

@@ -308,6 +308,19 @@ def gpu_text(g):
     return " · ".join(x for x in (g.get("name", ""), mem, f"шина {g['bus_bits']} бит" if g.get("bus_bits") else "", link) if x)
 
 
+def ram_text(r):
+    """«2 × 16 ГБ Kingston KF556C40-8 · DDR5 5600»: планки по моделям (мусорный производитель 0x0000 — не пишем)."""
+    by = {}
+    for m in r.get("modules") or []:
+        v = m.get("vendor", "")
+        v = "" if not v or re.fullmatch(r"(0x)?0+|unknown|undefined", v.strip().lower()) else v
+        k = (m.get("size_gb") or 0, f"{v} {m.get('part', '')}".strip())
+        by[k] = by.get(k, 0) + 1
+    mods = ", ".join(f"{n} × {_g(sz)} ГБ" + (f" {name}" if name else "") for (sz, name), n in by.items())
+    tail = " ".join(str(x) for x in (r.get("type"), r.get("speed") or "") if x)
+    return " · ".join(x for x in (mods, tail) if x)
+
+
 def _with(txt, detail):
     return f"{txt} ({detail})" if detail else txt
 
@@ -526,6 +539,8 @@ def facts(inv, measured=None):
     out = []
     if (inv.get("cpu") or {}).get("model"):
         out.append(_row("Процессор", "Модель", "—", cpu_name(inv["cpu"]), INFO))
+    if (inv.get("ram") or {}).get("modules"):
+        out.append(_row("Память", "Модель", "—", ram_text(inv["ram"]), INFO))
     for g in [g for g in inv.get("gpus", []) if not g.get("integrated")] or inv.get("gpus", [])[:1]:
         out.append(_row("Видеокарта", "Модель", "—", gpu_text(g) + (" (встроенная)" if g.get("integrated") else ""), INFO))
         lk = g.get("pcie") or {}

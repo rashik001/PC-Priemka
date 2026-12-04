@@ -1284,6 +1284,16 @@ function gpuText(g) {
   return [g.name.replace(/^NVIDIA GeForce /, ""), [g.vram_gb ? g.vram_gb + " ГБ" : "", t].filter(Boolean).join(" "),
           b ? `шина ${b} бит` : "", l.gen ? `PCIe ${l.gen}.0 x${l.width}` : ""].filter(Boolean).join(" · ");
 }
+// планки памяти по моделям: «2 × 16 ГБ Kingston KF556C40-8» (производитель 0x0000 — мусор, не пишем)
+function ramModels(r) {
+  const by = new Map();
+  for (const m of r.modules || []) {
+    const v = /^(0x)?0+$|^unknown$/i.test((m.vendor || "").trim()) ? "" : (m.vendor || "");
+    const k = `${m.size_gb} ГБ ${`${v} ${m.part || ""}`.trim()}`.trim();
+    by.set(k, (by.get(k) || 0) + 1);
+  }
+  return [...by].map(([k, n]) => `${n} × ${k}`).join(", ");
+}
 // замеры дисков: свои или — если ПК прошёл без тестов как эталон — эталона
 function diskData(r) {
   const own = (r.tests || []).find(t => t.key === "disk")?.data;
@@ -1309,14 +1319,14 @@ function actRows() {
       "MAC": macOf(r),
       "Плата": `${vendor(b.vendor)} ${b.model || ""}`.trim(),
       "Процессор": tidy(i.cpu?.model),
-      "Память": i.ram ? `${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}`.trim() : "",
+      "Память": i.ram ? [`${i.ram.total_gb} ГБ ${i.ram.type || ""} ${i.ram.speed || ""}`.trim(), ramModels(i.ram)].filter(Boolean).join("\n") : "",
       "Видеокарта": (i.gpus || []).filter(g => !g.integrated).map(gpuText).join("\n") || "встроенная",
       "Накопитель": per(d => tidy(d.model)),
       "Тип": per(d => d.kind || ""),
       "Интерфейс": per(diskLink),
       "Объём, ГБ": per(d => d.size_gb),
       "Чтение, МБ/с": per(d => (refDisk(d).read_mbps ? refDisk(d).read_mbps + src : "—")),
-      "Запись, МБ/с": per(d => refDisk(d).write_mbps ? refDisk(d).write_mbps + src : refDisk(d).read_mbps ? "не пров. (есть данные)" : "—"),
+      "Запись, МБ/с": per(d => refDisk(d).write_mbps ? refDisk(d).write_mbps + src : refDisk(d).read_mbps ? "не пров. (есть разделы)" : "—"),
       "S/N накопителя": per(d => d.serial || ""),
       "Вердикт": String(r.verdict || "не завершена").replace(" · НУЖНО ДОПСОГЛАШЕНИЕ", ""),
       "Допсоглашение": (r.agreement || []).join("\n"),

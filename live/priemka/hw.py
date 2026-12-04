@@ -780,6 +780,18 @@ def _zeros(fh, off, n=1 << 20):
     return not fh.read(n).strip(b"\x00")
 
 
+def disk_unused(dev):
+    """На диске нет разделов, файловых систем и других сигнатур — пользовательских данных нет.
+    Новые SSD после заводской проверки такие: внутри остаток тестовой записи (не нули), но ни разметки, ни ФС.
+    На таком диске можно проверить скорость записи."""
+    lj = run_json(["lsblk", "-J", "-b", "-o", "NAME,PTTYPE,FSTYPE,SIZE", f"/dev/{dev}"]) or {}
+    bd = (lj.get("blockdevices") or [{}])[0]
+    if bd.get("pttype") or bd.get("fstype") or bd.get("children"):
+        return False
+    code, out = run(["wipefs", "-n", "-J", f"/dev/{dev}"])
+    return code == 0 and not json.loads(out or '{"signatures": []}').get("signatures")
+
+
 def disk_blank(dev):
     """Диск полностью чистый: нет разделов и сигнатур, первый и последний МБ — нули."""
     lj = run_json(["lsblk", "-J", "-b", "-o", "NAME,PTTYPE,FSTYPE,SIZE", f"/dev/{dev}"]) or {}
