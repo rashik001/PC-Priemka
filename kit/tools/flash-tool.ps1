@@ -128,18 +128,18 @@ function Get-UsbDisk($n) {
 
 # ---------- стереть и записать ----------
 function Do-Wipe {
-  $disk = Get-UsbDisk $Disk
-  Out ("Стираю «{0}» ({1:N1} ГБ) и размечаю…" -f $disk.FriendlyName, ($disk.Size / 1GB))
+  $usbDisk = Get-UsbDisk $Disk
+  Out ("Стираю «{0}» ({1:N1} ГБ) и размечаю…" -f $usbDisk.FriendlyName, ($usbDisk.Size / 1GB))
   Prog 0 'разметка'
-  if ($disk.IsOffline) { Set-Disk -Number $Disk -IsOffline $false }
-  if ($disk.IsReadOnly) { Set-Disk -Number $Disk -IsReadOnly $false }
-  if ($disk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $Disk -RemoveData -RemoveOEM -Confirm:$false }
+  if ($usbDisk.IsOffline) { Set-Disk -Number $Disk -IsOffline $false }
+  if ($usbDisk.IsReadOnly) { Set-Disk -Number $Disk -IsReadOnly $false }
+  if ($usbDisk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $Disk -RemoveData -RemoveOEM -Confirm:$false }
   $style = (Get-Disk -Number $Disk).PartitionStyle
   if ($style -eq 'RAW') { Initialize-Disk -Number $Disk -PartitionStyle MBR }
   elseif ($style -ne 'MBR') { Set-Disk -Number $Disk -PartitionStyle MBR }
   Get-Partition -DiskNumber $Disk -ErrorAction SilentlyContinue | Remove-Partition -Confirm:$false -ErrorAction SilentlyContinue
   # FAT32 Windows форматирует только до 32 ГБ — на больших флешках раздел 31 ГБ, остальное пустое
-  if ($disk.Size -gt 31GB) { $part = New-Partition -DiskNumber $Disk -Size 31GB -IsActive }
+  if ($usbDisk.Size -gt 31GB) { $part = New-Partition -DiskNumber $Disk -Size 31GB -IsActive }
   else { $part = New-Partition -DiskNumber $Disk -UseMaximumSize -IsActive }
   Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel 'PRIEMKA' -Confirm:$false | Out-Null
   $dst = Letter-Of $Disk $part.PartitionNumber
@@ -150,7 +150,7 @@ function Do-Wipe {
 
 # ---------- добавить отдельным томом, ничего не стирая ----------
 function Do-Add {
-  $disk = Get-UsbDisk $Disk
+  $usbDisk = Get-UsbDisk $Disk
   $parts = @(Get-Partition -DiskNumber $Disk -ErrorAction SilentlyContinue | Where-Object { $_.Type -ne 'Reserved' } | Sort-Object Offset)
   $info = foreach ($p in $parts) {
     $v = $p | Get-Volume -ErrorAction SilentlyContinue
